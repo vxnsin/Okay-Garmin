@@ -237,7 +237,10 @@ def install(options: InstallOptions, progress: Progress) -> None:
     target.mkdir(parents=True, exist_ok=True)
     progress(0.08, "clean")
     for name in LEGACY_FILES:
-        _remove_file(target / name)
+        try:
+            _remove_file(target / name)
+        except OSError:
+            log.warning("Left %s behind", name)
     # A stale runtime folder would mix old and new libraries.
     _remove_tree(target / "_internal")
 
