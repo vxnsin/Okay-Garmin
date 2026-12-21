@@ -21,6 +21,7 @@
   "overview.pause": "pausieren",
   "overview.resume": "fortsetzen",
   "overview.models": "sprachmodelle fehlen",
+  "overview.models_loading": "sprachmodelle werden geladen",
   "overview.models_missing": "Einmalig nötig: {list}. Danach läuft alles offline.",
   "overview.download": "jetzt laden",
   "overview.downloading": "Die Sprachmodelle werden geladen. Das passiert nur einmal.",

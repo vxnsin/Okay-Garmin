@@ -21,6 +21,7 @@
   "overview.pause": "pause",
   "overview.resume": "resume",
   "overview.models": "speech models missing",
+  "overview.models_loading": "downloading speech models",
   "overview.models_missing": "Needed once: {list}. Everything runs offline after that.",
   "overview.download": "download now",
   "overview.downloading": "Loading the speech models. This happens only once.",

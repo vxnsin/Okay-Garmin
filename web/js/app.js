@@ -96,6 +96,8 @@ function renderState(next, extra) {
     if (config && config.push_to_talk.enabled)
       hint += (hint ? " " : "") + t("overview.ptt_hint", { key: config.push_to_talk.hotkey });
   } else if (next === "downloading") hint = t("overview.downloading");
+  if (next === "downloading") setModelBusy(true);
+  else if (next === "error") setModelBusy(false);
   $("stateHint").textContent = hint;
 }
 
@@ -533,7 +535,7 @@ function wireOverview() {
     await api().set_paused(!status.paused);
   });
   $("modelDownloadBtn").addEventListener("click", async () => {
-    $("modelDownloadBtn").disabled = true;
+    setModelBusy(true);
     $("modelProgress").hidden = false;
     $("modelProgress").classList.add("indet");
     await api().download_models();
@@ -614,6 +616,16 @@ async function startUpdate() {
   }
 }
 
+// Hide the download button while a download is running (startup auto-download or manual).
+function setModelBusy(busy) {
+  const btn = $("modelDownloadBtn");
+  btn.hidden = busy;
+  btn.disabled = busy;
+  const title = $("modelBannerTitle");
+  title.dataset.i18n = busy ? "overview.models_loading" : "overview.models";
+  title.textContent = t(title.dataset.i18n);
+}
+
 function renderModels(status) {
   const missing = [];
   if (!status.vosk.available) missing.push(`vosk ${status.vosk.language} (~${status.vosk.size_mb} MB)`);
@@ -645,6 +657,7 @@ window.ogEvent = function (ev) {
       toast(t("toast.timer_done", { label: ev.label }));
       break;
     case "model_progress":
+      setModelBusy(true);
       $("modelBanner").hidden = false;
       $("modelProgress").hidden = false;
       $("modelProgress").classList.toggle("indet", ev.stage === "whisper" && ev.progress < 1);
@@ -656,7 +669,7 @@ window.ogEvent = function (ev) {
       toast(t("toast.models_ready"));
       break;
     case "model_error":
-      $("modelDownloadBtn").disabled = false;
+      setModelBusy(false);
       toast(t("toast.model_error") + ": " + ev.error, "error");
       break;
     case "update_info":
