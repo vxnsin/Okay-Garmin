@@ -4,7 +4,7 @@ Read by pyproject.toml (hatch), the updater, the installer script and the UI.
 v1.x kept this in three places that drifted apart -- don't reintroduce that.
 """
 
-__version__ = "2.0.0"
+__version__ = "3.0.0"
 
 APP_NAME = "Okay-Garmin"
 

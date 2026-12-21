@@ -1,11 +1,14 @@
-"""The voice engine: wake word -> command capture -> transcription -> action.
+"""The voice engine: wake spotting -> capture -> Whisper -> action.
 
-Emits events (state changes, microphone level, transcripts) that the settings
-window and the desktop overlay both subscribe to.
+Vosk spots an "okay" cheaply and continuously. The engine then keeps
+recording (with two seconds of pre-roll) until the speaker pauses, and one
+Whisper pass both confirms "Garmin" and yields the command. Saying only the
+wake word plays the trigger sound and waits for the command separately.
 """
 
 from __future__ import annotations
 
+import collections
 import threading
 import time
 import winsound
@@ -18,24 +21,26 @@ from . import config as config_module
 from . import models
 from .logging_setup import get_logger
 from .paths import sounds_dir
+from .speech import Speaker
 from .spotify import SpotifyClient, SpotifyError
 from .stt import matching
-from .stt.audio import AudioSource, rms_level
-from .version import WAKE_WORD
+from .stt.audio import BLOCK_SECONDS, AudioSource, rms_level
+from .timers import TimerManager, describe, parse_duration
 
 log = get_logger("engine")
 
-# Seconds of silence that end a command, and how long we wait for any speech
-# at all before deciding the wake word was a false positive.
 SILENCE_TO_END = 0.8
-NO_SPEECH_TIMEOUT = 2.5
-SPEECH_LEVEL = 0.06
+WAKE_SILENCE_TO_END = 0.6
+NO_SPEECH_TIMEOUT = 3.0
+SPEECH_LEVEL = 0.05
+PREROLL_SECONDS = 2.0
 MIN_CAPTURE_BYTES = 9600  # 0.3 s of 16 kHz mono int16
-LEVEL_EVENT_INTERVAL = 0.05  # throttle to ~20/s so the JS bridge keeps up
+LEVEL_EVENT_INTERVAL = 0.05
 
 STATE_STARTING = "starting"
 STATE_DOWNLOADING = "downloading"
 STATE_LISTENING = "listening"
+STATE_VERIFYING = "verifying"
 STATE_ARMED = "armed"
 STATE_RECORDING = "recording"
 STATE_TRANSCRIBING = "transcribing"
@@ -43,10 +48,16 @@ STATE_EXECUTING = "executing"
 STATE_PAUSED = "paused"
 STATE_ERROR = "error"
 
+# Types whose result is worth reading aloud when voice replies are set to "answers".
+ANSWER_TYPES = {"info", "timer", "speak"}
+
 
 @dataclass
 class _Capture:
-    mode: str  # "wake" or "ptt"
+    # "wake": an "okay" was spotted, Whisper has to confirm it.
+    # "command": the wake word stood alone, now waiting for the command.
+    # "ptt": push-to-talk.
+    mode: str
     buffer: bytearray = field(default_factory=bytearray)
     started_at: float = field(default_factory=time.monotonic)
     last_voice_at: float | None = None
@@ -61,19 +72,23 @@ class VoiceEngine:
         self._thread: threading.Thread | None = None
 
         self.spotify = SpotifyClient()
+        self.speaker = Speaker()
+        self.timers = TimerManager(self._timer_done)
         self._audio: AudioSource | None = None
         self._wake = None
         self._transcriber = None
         self._capture: _Capture | None = None
+        self._preroll: collections.deque[bytes] = collections.deque(
+            maxlen=int(PREROLL_SECONDS / BLOCK_SECONDS)
+        )
 
         self.state = STATE_STARTING
         self.last_error: str | None = None
         self.history: list[dict[str, Any]] = []
+        self.stats = {"wake": 0, "commands": 0, "rejected": 0}
         self._last_level_event = 0.0
         self._last_trigger = 0.0
         self._reload_requested = threading.Event()
-
-    # ------------------------------------------------------------------ events
 
     def subscribe(self, listener: Callable[[dict[str, Any]], None]) -> None:
         self._listeners.append(listener)
@@ -89,13 +104,15 @@ class VoiceEngine:
         self.state = state
         self.emit({"type": "state", "state": state, **extra})
 
+    def _idle_state(self) -> str:
+        return STATE_PAUSED if self.paused else STATE_LISTENING
+
     def _log_history(self, entry: dict[str, Any]) -> None:
         entry["at"] = time.time()
         self.history.append(entry)
-        del self.history[:-30]
+        del self.history[:-40]
         self.emit({"type": "transcript", **entry})
-
-    # ------------------------------------------------------------------ control
+        self.emit({"type": "stats", "stats": dict(self.stats)})
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
@@ -106,6 +123,7 @@ class VoiceEngine:
 
     def stop(self) -> None:
         self._stop.set()
+        self.timers.cancel_all()
         if self._audio:
             self._audio.stop()
 
@@ -123,7 +141,6 @@ class VoiceEngine:
         return self._paused.is_set()
 
     def request_reload(self) -> None:
-        """Pick up a changed recognition language or microphone."""
         self._reload_requested.set()
 
     def ptt_press(self) -> None:
@@ -138,24 +155,32 @@ class VoiceEngine:
             "state": self.state,
             "paused": self.paused,
             "error": self.last_error,
-            "history": self.history[-15:],
+            "history": self.history[-20:],
+            "timers": self.timers.active(),
+            "stats": dict(self.stats),
         }
-
-    # ------------------------------------------------------------------ sounds
 
     def _play(self, filename: str) -> None:
         if not config_module.get("sound_enabled", True):
             return
         path = sounds_dir() / filename
         if not path.is_file():
-            log.debug("Sound missing: %s", path)
             return
         try:
             winsound.PlaySound(str(path), winsound.SND_ASYNC | winsound.SND_FILENAME)
         except Exception as exc:
             log.warning("Could not play %s: %s", filename, exc)
 
-    # ------------------------------------------------------------------ setup
+    def _language(self) -> str:
+        return config_module.get("stt.language", "de") or "de"
+
+    def _reply(self, command: dict | None, text: str) -> None:
+        mode = config_module.get("voice_reply", "answers")
+        if not text or mode == "off":
+            return
+        if mode == "answers" and (command is None or command.get("type") not in ANSWER_TYPES):
+            return
+        self.speaker.say(text, self._language())
 
     def _load_models(self) -> bool:
         cfg = config_module.get_config()
@@ -168,12 +193,7 @@ class VoiceEngine:
 
             def progress(stage: str, fraction: float, message: str) -> None:
                 self.emit(
-                    {
-                        "type": "model_progress",
-                        "stage": stage,
-                        "progress": fraction,
-                        "message": message,
-                    }
+                    {"type": "model_progress", "stage": stage, "progress": fraction, "message": message}
                 )
 
             try:
@@ -183,6 +203,7 @@ class VoiceEngine:
                 log.error(self.last_error)
                 self._set_state(STATE_ERROR, error=self.last_error)
                 return False
+            self.emit({"type": "models_ready"})
 
         model_path = models.vosk_model_path(language)
         if model_path is None:
@@ -191,39 +212,38 @@ class VoiceEngine:
             return False
 
         from .stt.command_whisper import CommandTranscriber
-        from .stt.wake_vosk import WakeWordDetector
+        from .stt.wake_vosk import WakeSpotter
 
         try:
-            self._wake = WakeWordDetector(str(model_path), WAKE_WORD)
+            self._wake = WakeSpotter(str(model_path))
         except Exception as exc:
             self.last_error = f"Wake-word model failed to load: {exc}"
             self._set_state(STATE_ERROR, error=self.last_error)
             return False
 
-        # Whisper takes a second or two to load. Do it in the background so the
-        # wake word is already live; the first command just waits if it isn't.
         def load_whisper() -> None:
             try:
                 self._transcriber = CommandTranscriber(
-                    size=size,
-                    language=language,
-                    compute_type=cfg["stt"]["compute_type"],
+                    size=size, language=language, compute_type=cfg["stt"]["compute_type"]
                 )
+                self.last_error = None
             except Exception as exc:
                 self.last_error = f"Whisper failed to load: {exc}"
                 log.error(self.last_error)
                 self.emit({"type": "state", "state": STATE_ERROR, "error": self.last_error})
 
+        self._transcriber = None
         threading.Thread(target=load_whisper, name="whisper-load", daemon=True).start()
         return True
-
-    # ------------------------------------------------------------------ main loop
 
     def _run(self) -> None:
         while not self._stop.is_set():
             self._reload_requested.clear()
             if not self._load_models():
-                return
+                # Wait for a settings change (another language, a retry) instead of dying.
+                while not self._stop.is_set() and not self._reload_requested.wait(1.0):
+                    pass
+                continue
             try:
                 self._listen_loop()
             except Exception as exc:
@@ -240,7 +260,8 @@ class VoiceEngine:
         cfg = config_module.get_config()
         self._audio = AudioSource(device=cfg.get("input_device"))
         self._audio.start()
-        self._set_state(STATE_LISTENING if not self.paused else STATE_PAUSED)
+        self._preroll.clear()
+        self._set_state(self._idle_state())
 
         while not self._stop.is_set() and not self._reload_requested.is_set():
             block = self._audio.read(timeout=0.5)
@@ -256,25 +277,30 @@ class VoiceEngine:
             if self._paused.is_set():
                 continue
 
-            # Push-to-talk wins over the wake word.
-            if self._ptt_down.is_set() and self._capture is None:
+            if self._ptt_down.is_set() and (self._capture is None or self._capture.mode == "wake"):
                 self._begin_capture("ptt")
             if self._capture is not None:
                 self._continue_capture(block, level, now)
                 continue
 
-            detected, _text = self._wake.accept(block)
-            if detected:
-                if now - self._last_trigger < float(cfg.get("cooldown", 2.0)):
+            self._preroll.append(block)
+            if not config_module.get("wake_enabled", True):
+                continue
+            if self._wake.accept(block):
+                if now - self._last_trigger < float(config_module.get("cooldown", 1.5)):
                     continue
-                self._last_trigger = now
-                self._play("trigger.wav")
-                self.emit({"type": "wake"})
-                self._begin_capture("wake")
+                self._begin_capture("wake", preroll=b"".join(self._preroll))
 
-    def _begin_capture(self, mode: str) -> None:
-        self._capture = _Capture(mode=mode)
-        self._set_state(STATE_ARMED if mode == "wake" else STATE_RECORDING, mode=mode)
+    def _begin_capture(self, mode: str, preroll: bytes = b"") -> None:
+        capture = _Capture(mode=mode)
+        if preroll:
+            capture.buffer.extend(preroll)
+            # The spotter only fires while someone is speaking.
+            capture.last_voice_at = time.monotonic()
+        self._capture = capture
+        self._preroll.clear()
+        state = {"wake": STATE_VERIFYING, "command": STATE_ARMED, "ptt": STATE_RECORDING}[mode]
+        self._set_state(state, mode=mode)
 
     def _continue_capture(self, block: bytes, level: float, now: float) -> None:
         capture = self._capture
@@ -283,34 +309,41 @@ class VoiceEngine:
 
         capture.buffer.extend(block)
         if level >= SPEECH_LEVEL:
-            if capture.last_voice_at is None:
+            if capture.last_voice_at is None and capture.mode == "command":
                 self._set_state(STATE_RECORDING, mode=capture.mode)
             capture.last_voice_at = now
 
         elapsed = now - capture.started_at
-        timeout = float(config_module.get("command_timeout", 6.0))
+        timeout = float(config_module.get("command_timeout", 8.0))
 
         if capture.mode == "ptt":
-            # Push-to-talk ends when the key comes back up, with a hard cap so a
-            # stuck key cannot record forever.
             if not self._ptt_down.is_set() or elapsed > timeout * 2:
                 self._finish_capture()
             return
 
         if capture.last_voice_at is None:
             if elapsed > NO_SPEECH_TIMEOUT:
-                log.debug("Wake word fired but nothing followed -- standing down")
                 self._abort_capture()
             return
 
-        if now - capture.last_voice_at >= SILENCE_TO_END or elapsed > timeout:
+        silence = WAKE_SILENCE_TO_END if capture.mode == "wake" else SILENCE_TO_END
+        if now - capture.last_voice_at >= silence or elapsed > timeout:
             self._finish_capture()
 
     def _abort_capture(self) -> None:
         self._capture = None
         if self._wake is not None:
             self._wake.reset()
-        self._set_state(STATE_LISTENING if not self.paused else STATE_PAUSED)
+        self._set_state(self._idle_state())
+
+    def _wait_for_whisper(self) -> bool:
+        if self._transcriber is None:
+            log.info("Whisper still loading -- waiting")
+            for _ in range(150):
+                if self._transcriber is not None or self._stop.is_set():
+                    break
+                time.sleep(0.1)
+        return self._transcriber is not None
 
     def _finish_capture(self) -> None:
         capture = self._capture
@@ -323,32 +356,48 @@ class VoiceEngine:
             self._abort_capture()
             return
 
-        self._set_state(STATE_TRANSCRIBING)
-        if self._transcriber is None:
-            log.info("Whisper still loading -- waiting")
-            for _ in range(100):
-                if self._transcriber is not None or self._stop.is_set():
-                    break
-                time.sleep(0.1)
-        if self._transcriber is None:
-            self._log_history(
-                {"text": "", "matched": None, "score": 0.0, "error": "whisper-unavailable"}
-            )
+        if capture.mode != "wake":
+            self._set_state(STATE_TRANSCRIBING)
+        if not self._wait_for_whisper():
+            self._log_history({"text": "", "matched": None, "score": 0.0, "error": "whisper-unavailable"})
             self._abort_capture()
             return
 
         text = self._transcriber.transcribe(pcm)
-        self._handle_text(text)
+        found, remainder, wake_score = matching.split_wake(text)
+        drain = True
+
+        if capture.mode == "wake":
+            if not found:
+                self.stats["rejected"] += 1
+                self.emit({"type": "stats", "stats": dict(self.stats)})
+                log.debug("Not the wake word: %r (%.2f)", text, wake_score)
+            else:
+                self._last_trigger = time.monotonic()
+                self.stats["wake"] += 1
+                self.emit({"type": "wake"})
+                if remainder:
+                    self._handle_text(remainder, heard=text)
+                else:
+                    self._play("trigger.wav")
+                    # Keep what was said while Whisper ran: it is the command.
+                    drain = False
+                    if self._wake is not None:
+                        self._wake.reset()
+                    self._begin_capture("command")
+                    return
+        else:
+            self._handle_text(remainder if found else text, heard=text)
 
         if self._wake is not None:
             self._wake.reset()
-        if self._audio is not None:
+        if drain and self._audio is not None:
             self._audio.drain()
-        self._set_state(STATE_LISTENING if not self.paused else STATE_PAUSED)
+        self._set_state(self._idle_state())
 
-    def _handle_text(self, text: str) -> None:
+    def _handle_text(self, text: str, heard: str = "") -> None:
         if not text.strip():
-            self._log_history({"text": "", "matched": None, "score": 0.0})
+            self._log_history({"text": heard, "matched": None, "score": 0.0})
             return
 
         cfg = config_module.get_config()
@@ -360,6 +409,7 @@ class VoiceEngine:
             {
                 "text": text,
                 "matched": command.get("command") if command else None,
+                "type": command.get("type") if command else None,
                 "score": round(score, 2),
                 "argument": argument,
             }
@@ -369,42 +419,67 @@ class VoiceEngine:
             log.info("No command matched %r (best %.2f)", text, score)
             return
 
+        self.stats["commands"] += 1
         self._play("action.wav")
         self._set_state(STATE_EXECUTING, command=command.get("command"))
         self.run_command(command, argument)
 
     def run_command(self, command: dict, argument: str = "") -> None:
-        """Execute a command off the audio thread so a delay cannot stall capture.
-
-        Spotify calls also belong off this thread: a search plus a play request
-        is two network round trips, and blocking here would drop audio.
-        """
+        """Execute off the audio thread so a slow action cannot drop audio."""
 
         def worker() -> None:
             try:
-                if command.get("type") == "spotify":
-                    ok = self._run_spotify(command, argument)
+                kind = command.get("type")
+                if kind == "spotify":
+                    outcome = {"ok": self._run_spotify(command, argument), "title": "", "subtitle": ""}
+                elif kind == "timer":
+                    outcome = self._run_timer(command, argument)
                 else:
-                    ok = actions.execute(command)
-                self.emit({"type": "executed", "command": command.get("command"), "ok": ok})
+                    outcome = actions.execute(command, argument, self._language())
+                self.emit({"type": "executed", "command": command.get("command"), **outcome})
+                if outcome.get("title") or (outcome.get("subtitle") and kind != "spotify"):
+                    self.emit({"type": "notice", "kind": kind, "value": command.get("value"), **outcome})
+                if outcome.get("ok"):
+                    self._reply(command, outcome.get("subtitle") or outcome.get("title") or "")
             except Exception:
                 log.exception("Command execution failed")
 
         threading.Thread(target=worker, name="command-exec", daemon=True).start()
 
-    # Actions that take the free text of a {} slot.
-    SPOTIFY_NEEDS_ARGUMENT = {"play", "queue"}
+    def _run_timer(self, command: dict, argument: str) -> dict:
+        de = self._language() == "de"
+        if (command.get("value") or "start") == "cancel":
+            count = self.timers.cancel_all()
+            self.emit({"type": "timers", "timers": self.timers.active()})
+            text = (f"{count} Timer gestoppt" if de else f"{count} timer(s) stopped") if count else (
+                "Kein Timer aktiv" if de else "No timer running"
+            )
+            return {"ok": True, "title": text, "subtitle": text}
 
-    # Actions that change the track, so the HUD should show the new one.
+        seconds = parse_duration(argument)
+        if seconds is None:
+            return {"ok": False, "title": argument, "subtitle": "no-duration"}
+        label = describe(seconds, self._language())
+        self.timers.start(seconds, label)
+        self.emit({"type": "timers", "timers": self.timers.active()})
+        spoken = f"Timer für {label} läuft" if de else f"Timer set for {label}"
+        return {"ok": True, "title": label, "subtitle": spoken}
+
+    def _timer_done(self, timer: dict) -> None:
+        de = self._language() == "de"
+        self._play("trigger.wav")
+        self.emit({"type": "timer_done", **timer})
+        self.emit({"type": "timers", "timers": self.timers.active()})
+        if config_module.get("voice_reply", "answers") != "off":
+            self.speaker.say(
+                f"Dein Timer über {timer['label']} ist abgelaufen" if de else f"Your {timer['label']} timer is done",
+                self._language(),
+            )
+
+    SPOTIFY_NEEDS_ARGUMENT = {"play", "queue"}
     SPOTIFY_CHANGES_TRACK = {"next", "previous", "resume"}
 
     def _run_spotify(self, command: dict, argument: str) -> bool:
-        """Run a Spotify command and push the result to the HUD.
-
-        Every branch produces an optional track plus a `note` naming what
-        happened, so the HUD can caption "shuffle on" rather than always
-        claiming something started playing.
-        """
         action = (command.get("value") or "play").strip()
 
         delay = float(command.get("delay") or 0)
@@ -412,7 +487,6 @@ class VoiceEngine:
             time.sleep(delay)
 
         if action in self.SPOTIFY_NEEDS_ARGUMENT and not argument:
-            log.info("Spotify %r command had nothing to search for", action)
             self.emit({"type": "spotify_error", "error": "nothing-said"})
             return False
 
@@ -475,10 +549,9 @@ class VoiceEngine:
             track = spotify.now_playing() or {}
             return {**track, "volume": volume}, "volume"
 
-        # pause / resume / next / previous
         spotify.control(action)
         if action in self.SPOTIFY_CHANGES_TRACK:
-            # Give Spotify a moment to switch before asking what is playing.
+            # Spotify needs a moment to switch before it reports the new track.
             time.sleep(0.6)
             return spotify.now_playing(), "playing"
         return None, action

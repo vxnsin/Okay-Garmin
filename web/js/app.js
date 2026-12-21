@@ -1,808 +1,760 @@
-/* Okay-Garmin settings window. */
+const $ = (id) => document.getElementById(id);
+const api = () => window.pywebview.api;
+const t = (key, vars) => I18n.t(key, vars);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
-const METER_BARS = 32;
+const SLOT = "{}";
+const OPTIONS = {
+  media: ["play_pause", "next", "previous", "volume_up", "volume_down", "mute"],
+  spotify: ["play", "queue", "current", "pause", "resume", "next", "previous", "shuffle_on", "shuffle_off", "shuffle_toggle",
+    "repeat_all", "repeat_track", "repeat_off", "repeat_cycle", "like", "unlike", "like_toggle", "volume_up", "volume_down"],
+  system: ["lock", "sleep", "shutdown", "restart", "cancel_shutdown", "logoff", "screenshot", "snip", "show_desktop",
+    "task_manager", "switch_window", "minimize", "maximize", "close_window", "snap_left", "snap_right", "volume_set", "empty_recycle_bin"],
+  info: ["time", "date"],
+  timer: ["start", "cancel"],
+};
+const TYPES = ["hotkey", "media", "spotify", "app", "url", "text", "system", "timer", "info", "speak", "shell", "file", "folder", "run"];
+const URL_PRESETS = {
+  google: "https://www.google.com/search?q={}",
+  youtube: "https://www.youtube.com/results?search_query={}",
+  wikipedia: "https://de.wikipedia.org/w/index.php?search={}",
+  maps: "https://www.google.com/maps/search/{}",
+  duckduckgo: "https://duckduckgo.com/?q={}",
+};
+const ACTIVE = new Set(["verifying", "armed", "recording", "transcribing", "executing"]);
 
 let config = null;
-let saveTimer = null;
+let devices = [];
+let openIndex = -1;
+let wordmark = null;
+let meter = null;
+let lastLevel = 0;
 let updateInfo = null;
-let currentState = "starting";
-let appInfo = { wake_word: "okay garmin" };
-let placing = false;
-
-const $ = (id) => document.getElementById(id);
-
-const ICONS = {
-  file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
-  folder:
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
-  run: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
-  play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>',
-  trash:
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>',
-};
-
-/* ------------------------------------------------------------------ toasts */
+let timers = [];
+let state = "starting";
+const history = [];
 
 function toast(message, kind) {
   const el = document.createElement("div");
-  el.className = "toast" + (kind ? " " + kind : "");
+  el.className = "toast" + (kind === "error" ? " err" : "");
   el.textContent = message;
   $("toasts").appendChild(el);
-  setTimeout(() => el.remove(), 3200);
+  setTimeout(() => el.classList.add("out"), 3600);
+  setTimeout(() => el.remove(), 4000);
 }
 
-/* ------------------------------------------------------------------ saving */
-
+let saveTimer = null;
 function save(immediate) {
   clearTimeout(saveTimer);
-  const write = async () => {
+  const run = async () => {
     try {
-      await window.pywebview.api.save_config(config);
+      await api().save_config(config);
     } catch (e) {
-      console.error("Save failed", e);
-      toast(I18n.t("toast.model_error"), "bad");
+      toast(String(e), "error");
     }
   };
-  // Typing in a text field would otherwise cross the bridge on every keystroke.
-  // Returning the promise lets callers that depend on the saved value -- such
-  // as starting Spotify authorisation with a freshly typed client ID -- wait.
-  if (immediate) return write();
-  saveTimer = setTimeout(write, 400);
-  return Promise.resolve();
+  if (immediate) run();
+  else saveTimer = setTimeout(run, 350);
 }
-
-/* ---------------------------------------------------------------- navigation */
 
 function showPage(name) {
-  document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === "page-" + name));
-  document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.page === name));
+  document.querySelectorAll("#nav .ws").forEach((b) => b.classList.toggle("on", b.dataset.page === name));
+  document.querySelectorAll(".pg").forEach((p) => p.classList.toggle("on", p.id === "page-" + name));
+  const page = $("page-" + name);
+  const h1 = page.querySelector("h1[data-title]");
+  if (h1) Mosaic.scramble(h1, t(h1.dataset.title));
+  page.querySelectorAll(".box").forEach((b, i) => {
+    b.classList.remove("gin");
+    void b.offsetWidth;
+    b.style.setProperty("--i", i);
+    b.classList.add("gin");
+  });
+  if (name === "overview") buildWordmark();
 }
 
-/* -------------------------------------------------------------------- meter */
+function buildWordmark() {
+  if (wordmark) wordmark.stop();
+  const width = $("wordmark").parentElement.clientWidth || 600;
+  const cell = Math.max(4, Math.min(9, Math.floor(width / 72)));
+  wordmark = Mosaic.text($("wordmark"), "OKAY GARMIN", { cell, spread: 1100 });
+}
 
-function buildMeter() {
-  const meter = $("meter");
-  meter.innerHTML = "";
-  for (let i = 0; i < METER_BARS; i++) {
-    const bar = document.createElement("i");
-    // A gentle curve so quiet speech still lights a visible number of bars.
-    bar.style.height = 30 + Math.sin((i / METER_BARS) * Math.PI) * 70 + "%";
-    meter.appendChild(bar);
+function renderState(next, extra) {
+  state = next;
+  const text = t("state." + next);
+  $("stateText").textContent = text;
+  $("barState").textContent = text;
+  for (const dot of [$("stateDot"), $("barDot")]) {
+    dot.className = "dot" + (next === "listening" ? " on" : ACTIVE.has(next) ? " hot" : next === "error" ? " err" : "");
   }
+  const paused = next === "paused";
+  $("pauseBtn").innerHTML = `<span class="k">${paused ? "▶" : "⏸"}</span>${esc(t(paused ? "overview.resume" : "overview.pause"))}`;
+  let hint = "";
+  if (next === "error") hint = (extra && extra.error) || t("overview.error_hint");
+  else if (next === "listening") {
+    hint = config && config.wake_enabled ? t("overview.wake_hint") : "";
+    if (config && config.push_to_talk.enabled)
+      hint += (hint ? " " : "") + t("overview.ptt_hint", { key: config.push_to_talk.hotkey });
+  } else if (next === "downloading") hint = t("overview.downloading");
+  $("stateHint").textContent = hint;
 }
 
-function paintMeter(level) {
-  const lit = Math.round(Math.min(1, level * 1.6) * METER_BARS);
-  const bars = $("meter").children;
-  for (let i = 0; i < bars.length; i++) {
-    bars[i].className = i < lit ? (i > METER_BARS * 0.85 ? "peak" : "on") : "";
-  }
-}
-
-/* ------------------------------------------------------------------- status */
-
-const DOT_CLASS = {
-  listening: "live",
-  armed: "busy",
-  recording: "busy",
-  transcribing: "busy",
-  executing: "busy",
-  downloading: "warn",
-  starting: "warn",
-  paused: "",
-  error: "bad",
-};
-
-function renderState(state) {
-  currentState = state;
-  const label = I18n.t("state." + state);
-  $("stateText").textContent = label;
-  $("sideState").textContent = label;
-  const cls = "dot " + (DOT_CLASS[state] || "");
-  $("stateDot").className = cls;
-  $("sideDot").className = cls;
-
-  const paused = state === "paused";
-  $("pauseBtn").textContent = I18n.t(paused ? "overview.resume" : "overview.pause");
-  if (!paused && state !== "error") paintHint();
-}
-
-function paintHint() {
-  if (!config) return;
-  const hint = $("stateHint");
-  hint.textContent = I18n.t("overview.wake_hint", { wake: appInfo.wake_word });
-  if (!config.push_to_talk.enabled) return;
-
-  // Substitute a sentinel, then split on it, so the hotkey renders as a <kbd>
-  // wherever the translation happens to place it.
-  const SENTINEL = "%%KEY%%";
-  const [before, after] = I18n.t("overview.ptt_hint", { hotkey: SENTINEL }).split(SENTINEL);
-  hint.appendChild(document.createTextNode(" " + before));
-  const kbd = document.createElement("kbd");
-  kbd.textContent = config.push_to_talk.hotkey;
-  hint.appendChild(kbd);
-  if (after) hint.appendChild(document.createTextNode(after));
-}
+const fmtTime = (at) => new Date(at * 1000).toTimeString().slice(0, 8);
 
 function renderHistory(entries) {
   const list = $("historyList");
-  list.innerHTML = "";
-  if (!entries || !entries.length) {
-    const note = document.createElement("div");
-    note.className = "empty-note";
-    note.textContent = I18n.t("overview.history_empty");
-    list.appendChild(note);
+  if (!entries.length) {
+    list.innerHTML = `<div class="empty">${esc(t("overview.history_empty"))}</div>`;
     return;
   }
-  entries
+  list.innerHTML = entries
     .slice()
     .reverse()
-    .forEach((entry) => {
-      const row = document.createElement("div");
-      row.className = "history-item";
-
-      const said = document.createElement("span");
-      said.className = "said" + (entry.text ? "" : " empty");
-      said.textContent = entry.text || "—";
-      row.appendChild(said);
-
-      const tag = document.createElement("span");
-      tag.className = "tag " + (entry.matched ? "hit" : "miss");
-      tag.textContent = entry.matched
-        ? entry.matched + " · " + Math.round((entry.score || 0) * 100) + "%"
-        : I18n.t("overview.no_match");
-      row.appendChild(tag);
-
-      list.appendChild(row);
-    });
+    .map((e) => {
+      const heard = e.text ? esc(e.text) : `<span class="d">${esc(t("overview.nothing_heard"))}</span>`;
+      const res = e.matched
+        ? `<span class="ok">${esc(e.matched)}</span>${e.argument ? ` <span class="bl">"${esc(e.argument)}"</span>` : ""}`
+        : `<span class="no">${esc(t("overview.no_match"))}</span>`;
+      return `<div class="e"><span class="ts">${fmtTime(e.at)}</span><span class="hd">${heard}</span><span class="ar">→</span>${res}<span class="sc">${(e.score || 0).toFixed(2)}</span></div>`;
+    })
+    .join("");
 }
 
-/* ----------------------------------------------------------------- commands */
+function pushHistory(entry) {
+  history.push(entry);
+  if (history.length > 40) history.shift();
+  renderHistory(history);
+}
+
+function renderStats(stats) {
+  if (!stats) return;
+  $("statWake").textContent = stats.wake;
+  $("statCommands").textContent = stats.commands;
+  $("statRejected").textContent = stats.rejected;
+}
+
+function renderTimers() {
+  const list = $("timerList");
+  if (!timers.length) {
+    list.innerHTML = `<div class="none">${esc(t("overview.no_timers"))}</div>`;
+    return;
+  }
+  const now = Date.now() / 1000;
+  list.innerHTML = timers
+    .map((tm) => {
+      const left = Math.max(0, Math.round(tm.ends_at - now));
+      const mm = String(Math.floor(left / 60)).padStart(2, "0");
+      const ss = String(left % 60).padStart(2, "0");
+      return `<div class="t"><span>${esc(tm.label)}</span><b>${mm}:${ss}</b></div>`;
+    })
+    .join("");
+}
+setInterval(() => timers.length && renderTimers(), 1000);
+
+function renderExamples() {
+  const examples = config.stt.language === "de"
+    ? ["wie spät ist es", "timer 5 minuten", "öffne rechner", "google wetter berlin", "lautstärke 30", "nächster song"]
+    : ["what time is it", "timer 5 minutes", "open calculator", "google weather london", "volume 30", "next song"];
+  $("examples").innerHTML = examples.map((x) => `<span>${esc(x)}</span>`).join("");
+  $("examples").querySelectorAll("span").forEach((s) =>
+    s.addEventListener("click", () => {
+      $("tryInput").value = s.textContent;
+      $("tryInput").focus();
+    })
+  );
+}
+
+const phraseHtml = (phrase) => esc(phrase).split(SLOT).join(`<span class="slot">{…}</span>`);
+
+function valueLabel(cmd) {
+  const v = cmd.value || "";
+  if (OPTIONS[cmd.type]) return t(`${cmd.type}.${v}`);
+  if (cmd.type === "app" && (!v || v === SLOT)) return t("commands.app_any");
+  return v;
+}
 
 function renderCommands() {
   const list = $("commandList");
+  const filter = $("cmdFilter").value.trim().toLowerCase();
+  const typeFilter = $("cmdTypeFilter").value;
   list.innerHTML = "";
-
-  if (!config.voice_commands.length) {
-    const note = document.createElement("div");
-    note.className = "card empty-note";
-    note.textContent = I18n.t("commands.empty");
-    list.appendChild(note);
-    return;
-  }
-
+  let shown = 0;
   config.voice_commands.forEach((cmd, index) => {
-    list.appendChild(buildCommandRow(cmd, index));
+    const hay = [cmd.command, ...(cmd.aliases || []), cmd.value].join(" ").toLowerCase();
+    if (filter && !hay.includes(filter)) return;
+    if (typeFilter && cmd.type !== typeFilter) return;
+    list.appendChild(buildCommand(cmd, index, shown++));
   });
+  if (!shown) list.innerHTML = `<div class="listempty">${esc(t("commands.empty"))}</div>`;
 }
 
-function field(labelKey, control) {
-  const wrap = document.createElement("div");
+function field(label, control) {
+  const wrap = document.createElement("label");
   wrap.className = "field";
-  const label = document.createElement("label");
-  label.textContent = I18n.t(labelKey);
-  wrap.appendChild(label);
-  wrap.appendChild(control);
+  const span = document.createElement("span");
+  span.textContent = label;
+  wrap.append(span, control);
   return wrap;
 }
 
-function buildCommandRow(cmd, index) {
-  const row = document.createElement("div");
-  row.className = "command" + (cmd.enabled === false ? " off" : "");
+function textInput(value, placeholder, onInput) {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.spellcheck = false;
+  input.value = value;
+  input.placeholder = placeholder;
+  input.addEventListener("input", () => onInput(input.value));
+  return input;
+}
 
-  // Spoken phrase
-  const phrase = document.createElement("input");
-  phrase.type = "text";
-  phrase.value = cmd.command || "";
-  phrase.placeholder = I18n.t("commands.phrase_ph");
-  phrase.title = I18n.t("commands.slot_hint");
-  // "spiel" with no {} can never carry a song name -- say so rather than
-  // letting it fail silently at runtime.
-  if (cmd.type === "spotify" && SLOT_ACTIONS.has(cmd.value) && !(cmd.command || "").includes("{}")) {
-    phrase.classList.add("warn");
-    phrase.title = I18n.t("commands.slot_required");
-  }
-  phrase.addEventListener("input", () => {
-    config.voice_commands[index].command = phrase.value;
+function buildCommand(cmd, index, order) {
+  const el = document.createElement("div");
+  el.className = "cmd" + (index === openIndex ? " open" : "") + (cmd.enabled === false ? " off" : "");
+  el.style.setProperty("--i", Math.min(order, 30));
+
+  const head = document.createElement("div");
+  head.className = "head";
+  const aliasCount = (cmd.aliases || []).filter(Boolean).length;
+  head.innerHTML = `
+    <span class="caret">›</span>
+    <label class="tog"><input type="checkbox" ${cmd.enabled !== false ? "checked" : ""} /><span></span></label>
+    <span class="phrase">„${phraseHtml(cmd.command || "…")}“</span>
+    ${aliasCount ? `<span class="alias">+${aliasCount}</span>` : ""}
+    <span class="chip">${esc(t("type." + cmd.type))}</span>
+    <span class="val">${esc(valueLabel(cmd))}</span>`;
+  const toggle = head.querySelector("input");
+  head.querySelector(".tog").addEventListener("click", (e) => e.stopPropagation());
+  toggle.addEventListener("change", () => {
+    cmd.enabled = toggle.checked;
+    el.classList.toggle("off", !cmd.enabled);
     save();
   });
-  row.appendChild(field("commands.phrase", phrase));
-
-  // Action type
-  const type = document.createElement("select");
-  ["hotkey", "media", "spotify", "file", "folder", "run"].forEach((value) => {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = I18n.t("type." + value);
-    option.selected = cmd.type === value;
-    type.appendChild(option);
-  });
-  type.addEventListener("change", () => {
-    const command = config.voice_commands[index];
-    command.type = type.value;
-    // Give the new type a valid default rather than an empty value it cannot use.
-    command.value = DEFAULT_VALUE[type.value] ?? "";
+  head.addEventListener("click", () => {
+    openIndex = openIndex === index ? -1 : index;
     renderCommands();
-    save(true);
   });
-  row.appendChild(field("commands.type", type));
+  el.appendChild(head);
+  if (index !== openIndex) return el;
 
-  // Value: hotkey recorder or path picker
-  row.appendChild(field("type." + (cmd.type || "hotkey"), buildValueControl(cmd, index)));
+  const edit = document.createElement("div");
+  edit.className = "edit";
 
-  // Delay -- v1 never initialised this, so new commands showed "undefined".
+  edit.appendChild(field(t("commands.phrase"), textInput(cmd.command || "", t("commands.phrase_ph"), (v) => {
+    cmd.command = v;
+    head.querySelector(".phrase").innerHTML = `„${phraseHtml(v || "…")}“`;
+    testArg.hidden = !v.includes(SLOT);
+    save();
+  })));
+  edit.appendChild(field(t("commands.aliases"), textInput((cmd.aliases || []).join(", "), t("commands.aliases_ph"), (v) => {
+    cmd.aliases = v.split(",").map((s) => s.trim()).filter(Boolean);
+    save();
+  })));
+
+  const type = document.createElement("select");
+  TYPES.forEach((ty) => type.add(new Option(t("type." + ty), ty)));
+  type.value = cmd.type;
+  type.addEventListener("change", () => {
+    cmd.type = type.value;
+    cmd.value = OPTIONS[cmd.type] ? OPTIONS[cmd.type][0] : cmd.type === "app" || cmd.type === "text" ? SLOT : "";
+    save();
+    renderCommands();
+  });
+  edit.appendChild(field(t("commands.type"), type));
+  edit.appendChild(field(t("commands.value"), buildValue(cmd, head)));
+
   const delay = document.createElement("input");
   delay.type = "number";
-  delay.min = "0";
-  delay.step = "0.5";
-  delay.value = cmd.delay ?? 0;
+  delay.min = 0;
+  delay.max = 30;
+  delay.step = 0.5;
+  delay.value = cmd.delay || 0;
   delay.addEventListener("input", () => {
-    config.voice_commands[index].delay = parseFloat(delay.value) || 0;
+    cmd.delay = Math.max(0, parseFloat(delay.value) || 0);
     save();
   });
-  row.appendChild(field("commands.delay", delay));
+  edit.appendChild(field(t("commands.delay"), delay));
 
-  // Actions
-  const actions = document.createElement("div");
-  actions.className = "command-actions";
+  const help = document.createElement("div");
+  help.className = "help";
+  help.textContent = t("help." + cmd.type);
+  edit.appendChild(field(" ", help));
 
-  const enabled = document.createElement("label");
-  enabled.className = "switch";
-  enabled.title = I18n.t("commands.enabled");
-  const enabledInput = document.createElement("input");
-  enabledInput.type = "checkbox";
-  enabledInput.checked = cmd.enabled !== false;
-  enabledInput.addEventListener("change", () => {
-    config.voice_commands[index].enabled = enabledInput.checked;
-    row.classList.toggle("off", !enabledInput.checked);
-    save(true);
-  });
-  enabled.appendChild(enabledInput);
-  enabled.appendChild(document.createElement("span"));
-  actions.appendChild(enabled);
-
+  const acts = document.createElement("div");
+  acts.className = "acts";
+  const testArg = textInput("", t("commands.test_arg"), () => {});
+  testArg.style.width = "200px";
+  testArg.hidden = !(cmd.command || "").includes(SLOT);
   const test = document.createElement("button");
-  test.className = "btn icon";
-  test.title = I18n.t("commands.test");
-  test.innerHTML = ICONS.play;
+  test.className = "btn";
+  test.innerHTML = `<span class="k">▶</span>${esc(t("commands.test"))}`;
   test.addEventListener("click", async () => {
-    const result = await window.pywebview.api.test_command(index);
-    if (result.status === "needs-speech") toast(I18n.t("toast.test_needs_speech"));
-    else toast(I18n.t("toast.test_started"), "good");
+    const res = await api().test_command(index, testArg.value || "");
+    if (res.status === "needs-argument") toast(t("toast.test_needs_arg"), "error");
+    else toast(t("toast.test_started"));
   });
-  actions.appendChild(test);
-
-  const remove = document.createElement("button");
-  remove.className = "btn icon danger";
-  remove.title = I18n.t("commands.delete");
-  remove.innerHTML = ICONS.trash;
-  remove.addEventListener("click", () => {
+  const del = document.createElement("button");
+  del.className = "btn warn";
+  del.textContent = t("commands.delete");
+  del.addEventListener("click", () => {
     config.voice_commands.splice(index, 1);
+    openIndex = -1;
+    save(true);
     renderCommands();
-    save(true);
   });
-  actions.appendChild(remove);
+  const spacer = document.createElement("span");
+  spacer.className = "grow";
+  acts.append(testArg, test, spacer, del);
+  edit.appendChild(acts);
 
-  row.appendChild(actions);
+  el.appendChild(edit);
+  return el;
+}
 
-  // Aliases span the full width underneath
-  const aliases = document.createElement("input");
-  aliases.type = "text";
-  aliases.value = (cmd.aliases || []).join(", ");
-  aliases.placeholder = I18n.t("commands.aliases_ph");
-  aliases.addEventListener("input", () => {
-    config.voice_commands[index].aliases = aliases.value
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
+function buildValue(cmd, head) {
+  const set = (v) => {
+    cmd.value = v;
+    head.querySelector(".val").textContent = valueLabel(cmd);
     save();
-  });
-  const aliasField = field("commands.aliases", aliases);
-  aliasField.classList.add("aliases-row");
-  row.appendChild(aliasField);
+  };
 
-  return row;
-}
+  if (OPTIONS[cmd.type]) {
+    const sel = document.createElement("select");
+    OPTIONS[cmd.type].forEach((v) => sel.add(new Option(t(`${cmd.type}.${v}`), v)));
+    sel.value = cmd.value || OPTIONS[cmd.type][0];
+    sel.addEventListener("change", () => set(sel.value));
+    return sel;
+  }
 
-const DEFAULT_VALUE = {
-  hotkey: "",
-  media: "play_pause",
-  spotify: "play",
-  file: "",
-  folder: "",
-  run: "",
-};
-
-const CHOICES = {
-  media: ["play_pause", "next", "previous", "volume_up", "volume_down", "mute"],
-  spotify: [
-    "play",
-    "queue",
-    "pause",
-    "resume",
-    "next",
-    "previous",
-    "current",
-    "shuffle_on",
-    "shuffle_off",
-    "shuffle_toggle",
-    "repeat_all",
-    "repeat_track",
-    "repeat_off",
-    "repeat_cycle",
-    "like",
-    "unlike",
-    "like_toggle",
-    "volume_up",
-    "volume_down",
-  ],
-};
-
-// Only these two read the {} slot; the rest act on whatever is already playing.
-const SLOT_ACTIONS = new Set(["play", "queue"]);
-
-function buildChoiceControl(cmd, index) {
-  const select = document.createElement("select");
-  CHOICES[cmd.type].forEach((value) => {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = I18n.t(cmd.type + "." + value);
-    option.selected = cmd.value === value;
-    select.appendChild(option);
-  });
-  select.addEventListener("change", () => {
-    config.voice_commands[index].value = select.value;
-    save(true);
-  });
-  return select;
-}
-
-function buildValueControl(cmd, index) {
-  if (CHOICES[cmd.type]) return buildChoiceControl(cmd, index);
-
-  if ((cmd.type || "hotkey") === "hotkey") {
-    const input = document.createElement("input");
-    input.type = "text";
-    input.className = "hotkey-input";
+  if (cmd.type === "hotkey") {
+    const input = textInput(cmd.value || "", t("commands.record"), () => {});
     input.readOnly = true;
-    input.value = cmd.value || "";
-    input.placeholder = I18n.t("commands.record");
-    input.addEventListener("click", () => {
-      recordHotkey(
-        input,
-        (combo) => {
-          config.voice_commands[index].value = combo;
-          save(true);
-        },
-        () => I18n.t("commands.recording"),
-      );
-    });
+    input.className = "mono-hk";
+    input.addEventListener("click", () => recordHotkey(input, (combo) => set(combo), () => t("commands.recording")));
     return input;
   }
 
   const wrap = document.createElement("div");
-  wrap.className = "with-button";
-
-  const input = document.createElement("input");
-  input.type = "text";
-  input.readOnly = true;
-  input.value = cmd.value || "";
-  input.placeholder = I18n.t("ph." + cmd.type);
+  wrap.className = "inl";
+  const input = textInput(cmd.value || "", t("ph." + cmd.type), set);
   wrap.appendChild(input);
 
-  const browse = document.createElement("button");
-  browse.className = "btn icon";
-  browse.title = I18n.t("commands.browse");
-  browse.innerHTML = ICONS[cmd.type] || ICONS.file;
-  browse.addEventListener("click", async () => {
-    const path = await window.pywebview.api.pick_path(cmd.type);
-    if (path) {
-      config.voice_commands[index].value = path;
-      input.value = path;
-      save(true);
-    }
-  });
-  wrap.appendChild(browse);
-
+  if (cmd.type === "url") {
+    const presets = document.createElement("select");
+    presets.style.flex = "0 0 120px";
+    presets.add(new Option(t("commands.preset"), ""));
+    Object.keys(URL_PRESETS).forEach((k) => presets.add(new Option(k, k)));
+    presets.addEventListener("change", () => {
+      if (!presets.value) return;
+      input.value = URL_PRESETS[presets.value];
+      set(input.value);
+      presets.value = "";
+    });
+    wrap.appendChild(presets);
+  }
+  if (["file", "folder", "run"].includes(cmd.type)) {
+    const browse = document.createElement("button");
+    browse.className = "btn";
+    browse.textContent = t("commands.browse");
+    browse.addEventListener("click", async (e) => {
+      e.preventDefault();
+      const path = await api().pick_path(cmd.type);
+      if (path) {
+        input.value = path;
+        set(path);
+      }
+    });
+    wrap.appendChild(browse);
+  }
   return wrap;
 }
 
-/* -------------------------------------------------------------------- forms */
+function fillTypeFilter() {
+  const sel = $("cmdTypeFilter");
+  const current = sel.value;
+  sel.innerHTML = "";
+  sel.add(new Option(t("commands.all_types"), ""));
+  TYPES.forEach((ty) => sel.add(new Option(t("type." + ty), ty)));
+  sel.value = current;
+}
 
 function bindToggle(id, read, write) {
   const el = $(id);
-  el.checked = read();
+  el.checked = Boolean(read());
   el.addEventListener("change", () => {
     write(el.checked);
-    save(true);
+    save();
   });
 }
 
-function bindValue(id, read, write, event) {
+function bindValue(id, read, write, event = "change") {
   const el = $(id);
-  el.value = read();
-  el.addEventListener(event || "change", () => {
+  el.value = read() ?? "";
+  el.addEventListener(event, () => {
     write(el.value);
-    save(event === "input");
+    save();
   });
 }
 
-function fillForms() {
-  $("uiLanguage").value = config.ui_language;
-  $("themeSelect").value = config.theme;
-  $("soundToggle").checked = config.sound_enabled;
-  $("notifyToggle").checked = config.notifications_enabled;
-
-  $("sttLanguage").value = config.stt.language;
-  $("whisperModel").value = config.stt.whisper_model;
-  $("threshold").value = config.match_threshold;
-  $("thresholdValue").textContent = Number(config.match_threshold).toFixed(2);
-  $("commandTimeout").value = config.command_timeout;
-  $("cooldown").value = config.cooldown;
-
-  $("pttToggle").checked = config.push_to_talk.enabled;
-  $("pttHotkey").value = config.push_to_talk.hotkey;
-  $("pttHotkeyRow").classList.toggle("disabled", !config.push_to_talk.enabled);
-
-  $("overlayToggle").checked = config.overlay.enabled;
-  $("overlayPosition").value = config.overlay.position;
-  $("overlayScale").value = config.overlay.scale;
-  $("overlayScaleValue").textContent = Math.round(config.overlay.scale * 100) + "%";
-  $("spotifyClientId").value = config.spotify.client_id || "";
-  paintOverlayRows();
+function fillDevices() {
+  const sel = $("inputDevice");
+  sel.innerHTML = "";
+  sel.add(new Option(t("voice.device_default"), ""));
+  devices.forEach((d) => sel.add(new Option(d.name + (d.default ? " *" : ""), String(d.index))));
+  sel.value = config.input_device === null || config.input_device === undefined ? "" : String(config.input_device);
+  const current = devices.find((d) => String(d.index) === sel.value) || devices.find((d) => d.default);
+  $("micName").textContent = current ? current.name.slice(0, 26) : "";
 }
 
 function paintOverlayRows() {
-  const enabled = config.overlay.enabled;
-  ["overlayPositionRow", "overlayScaleRow", "overlayPlaceRow"].forEach((id) => {
-    $(id).classList.toggle("disabled", !enabled);
-  });
-  // A hand-placed HUD ignores the preset corners, so say so instead of
-  // leaving a control that silently does nothing.
-  const custom = Boolean(config.overlay.custom);
-  $("overlayPosition").disabled = custom;
-  $("overlayCustomNote").hidden = !custom;
-  $("overlayResetBtn").hidden = !custom;
+  const on = config.overlay.enabled;
+  ["overlayPosition", "overlayScale", "overlayHideAfter", "overlayPreviewBtn", "overlayPlaceBtn", "overlayResetBtn"].forEach(
+    (id) => ($(id).disabled = !on)
+  );
+  $("overlayCustomNote").hidden = !config.overlay.custom;
+  $("overlayScaleValue").textContent = Math.round(config.overlay.scale * 100) + "%";
 }
 
-function wireForms() {
-  $("uiLanguage").addEventListener("change", (e) => {
-    config.ui_language = e.target.value;
-    I18n.setLanguage(config.ui_language);
-    rerenderAll();
-    save(true);
+function wireVoice() {
+  bindToggle("wakeToggle", () => config.wake_enabled, (v) => (config.wake_enabled = v));
+  bindValue("sttLanguage", () => config.stt.language, (v) => {
+    config.stt.language = v;
+    renderExamples();
   });
-
-  $("themeSelect").addEventListener("change", (e) => {
-    config.theme = e.target.value;
-    document.documentElement.dataset.theme = config.theme;
-    save(true);
-  });
-
-  bindToggle("soundToggle", () => config.sound_enabled, (v) => (config.sound_enabled = v));
-  bindToggle("notifyToggle", () => config.notifications_enabled, (v) => (config.notifications_enabled = v));
-
-  bindValue("sttLanguage", () => config.stt.language, (v) => (config.stt.language = v));
   bindValue("whisperModel", () => config.stt.whisper_model, (v) => (config.stt.whisper_model = v));
-  bindValue("commandTimeout", () => config.command_timeout, (v) => (config.command_timeout = parseFloat(v) || 6));
-  bindValue("cooldown", () => config.cooldown, (v) => (config.cooldown = parseFloat(v) || 0));
-
-  $("threshold").addEventListener("input", (e) => {
-    config.match_threshold = parseFloat(e.target.value);
+  $("inputDevice").addEventListener("change", () => {
+    const v = $("inputDevice").value;
+    config.input_device = v === "" ? null : parseInt(v, 10);
+    fillDevices();
+    save();
+  });
+  bindValue("threshold", () => config.match_threshold, (v) => {
+    config.match_threshold = parseFloat(v);
     $("thresholdValue").textContent = config.match_threshold.toFixed(2);
-    save();
+  }, "input");
+  $("thresholdValue").textContent = config.match_threshold.toFixed(2);
+  bindValue("commandTimeout", () => config.command_timeout, (v) => (config.command_timeout = parseFloat(v) || 8));
+  bindValue("cooldown", () => config.cooldown, (v) => (config.cooldown = parseFloat(v) || 0));
+  bindToggle("pttToggle", () => config.push_to_talk.enabled, (v) => {
+    config.push_to_talk.enabled = v;
+    $("pttHotkeyRow").hidden = !v;
   });
+  $("pttHotkeyRow").hidden = !config.push_to_talk.enabled;
+  $("pttHotkey").value = config.push_to_talk.hotkey;
+  $("pttHotkey").addEventListener("click", () =>
+    recordHotkey($("pttHotkey"), (combo) => {
+      config.push_to_talk.hotkey = combo;
+      save();
+    }, () => t("commands.recording"))
+  );
+  bindValue("voiceReply", () => config.voice_reply, (v) => (config.voice_reply = v));
+  bindToggle("soundToggle", () => config.sound_enabled, (v) => (config.sound_enabled = v));
+}
 
-  $("inputDevice").addEventListener("change", (e) => {
-    config.input_device = e.target.value === "" ? null : parseInt(e.target.value, 10);
-    save(true);
-  });
-
-  $("pttToggle").addEventListener("change", (e) => {
-    config.push_to_talk.enabled = e.target.checked;
-    $("pttHotkeyRow").classList.toggle("disabled", !e.target.checked);
-    paintHint();
-    save(true);
-  });
-
-  $("pttHotkey").addEventListener("click", () => {
-    recordHotkey(
-      $("pttHotkey"),
-      (combo) => {
-        config.push_to_talk.hotkey = combo;
-        paintHint();
-        save(true);
-      },
-      () => I18n.t("commands.recording"),
-    );
-  });
-
-  $("overlayToggle").addEventListener("change", (e) => {
-    config.overlay.enabled = e.target.checked;
+function wireDisplay() {
+  bindToggle("overlayToggle", () => config.overlay.enabled, (v) => {
+    config.overlay.enabled = v;
     paintOverlayRows();
-    save(true);
   });
-
-  bindValue("overlayPosition", () => config.overlay.position, (v) => (config.overlay.position = v));
-
-  $("overlayScale").addEventListener("input", (e) => {
-    config.overlay.scale = parseFloat(e.target.value);
-    $("overlayScaleValue").textContent = Math.round(config.overlay.scale * 100) + "%";
-    save();
-  });
-
-  $("overlayPreviewBtn").addEventListener("click", () => window.pywebview.api.preview_overlay());
-
-  $("overlayPlaceBtn").addEventListener("click", async () => {
-    if (placing) {
-      await window.pywebview.api.end_overlay_placement();
-      return;
-    }
-    const result = await window.pywebview.api.start_overlay_placement();
-    if (result.status === "ok") {
-      placing = true;
-      $("overlayPlaceBtn").textContent = I18n.t("voice.overlay_place_stop");
-      toast(I18n.t("toast.placement_on"));
-    }
-  });
-
-  $("overlayResetBtn").addEventListener("click", () => {
+  bindValue("overlayPosition", () => config.overlay.position, (v) => {
+    config.overlay.position = v;
     config.overlay.custom = false;
-    config.overlay.x = null;
-    config.overlay.y = null;
+    paintOverlayRows();
+  });
+  bindValue("overlayScale", () => config.overlay.scale, (v) => {
+    config.overlay.scale = parseFloat(v);
+    paintOverlayRows();
+  }, "input");
+  bindValue("overlayHideAfter", () => config.overlay.hide_after, (v) => (config.overlay.hide_after = parseFloat(v) || 3));
+  bindToggle("coverToggle", () => config.overlay.show_cover, (v) => (config.overlay.show_cover = v));
+  $("overlayPreviewBtn").addEventListener("click", () => api().preview_overlay());
+  $("overlayPlaceBtn").addEventListener("click", async () => {
+    const res = await api().start_overlay_placement();
+    if (res.status === "ok") {
+      toast(t("toast.placement_on"));
+      api().hide_window();
+    }
+  });
+  $("overlayResetBtn").addEventListener("click", () => {
+    Object.assign(config.overlay, { custom: false, x: null, y: null, position: "bottom-center", scale: 1 });
+    $("overlayPosition").value = "bottom-center";
+    $("overlayScale").value = 1;
     paintOverlayRows();
     save(true);
   });
+  paintOverlayRows();
+}
 
-  $("spotifyClientId").addEventListener("input", (e) => {
-    config.spotify.client_id = e.target.value.trim();
-    save();
-  });
-
+function wireMusic() {
+  bindValue("spotifyClientId", () => config.spotify.client_id, (v) => (config.spotify.client_id = v.trim()), "input");
   $("spotifyConnectBtn").addEventListener("click", async () => {
-    await save(true);
-    const result = await window.pywebview.api.connect_spotify();
-    if (result.status === "error") toast(I18n.t("music.need_client_id"), "bad");
-    else toast(I18n.t("music.check_browser"));
+    await api().save_config(config);
+    const res = await api().connect_spotify();
+    if (res.status === "error") toast(t("music.need_client_id"), "error");
+    else toast(t("music.check_browser"));
   });
-
   $("spotifyDisconnectBtn").addEventListener("click", async () => {
-    await window.pywebview.api.disconnect_spotify();
+    await api().disconnect_spotify();
     refreshSpotify();
   });
+  $("spotifyDashboardBtn").addEventListener("click", () => api().open_external("https://developer.spotify.com/dashboard"));
+}
 
-  $("spotifyDashboardBtn").addEventListener("click", () => {
-    window.pywebview.api.open_external("https://developer.spotify.com/dashboard");
-  });
-
+function wireSystem() {
   $("autostartToggle").addEventListener("change", async (e) => {
-    const result = await window.pywebview.api.set_autostart(e.target.checked);
-    if (result.enabled !== e.target.checked) e.target.checked = result.enabled;
+    const res = await api().set_autostart(e.target.checked);
+    e.target.checked = res.enabled;
+    if (!res.supported) toast(t("setting.autostart_unsupported"), "error");
   });
+  bindToggle("notifyToggle", () => config.notifications_enabled, (v) => (config.notifications_enabled = v));
+  bindValue("uiLanguage", () => config.ui_language, (v) => {
+    config.ui_language = v;
+    I18n.setLanguage(v);
+    rerender();
+  });
+  $("checkUpdateBtn").addEventListener("click", () => checkUpdates(true));
+  $("updateBtn").addEventListener("click", startUpdate);
+  $("openLogsBtn").addEventListener("click", () => api().open_logs());
+  $("openConfigBtn").addEventListener("click", () => api().open_config_folder());
+  $("repoBtn").addEventListener("click", () => api().open_external("https://github.com/vxnsin/Okay-Garmin"));
+  $("authorLink").addEventListener("click", (e) => {
+    e.preventDefault();
+    api().open_external("https://vensin.dev");
+  });
+  $("uninstallBtn").addEventListener("click", async () => {
+    const res = await api().uninstall();
+    if (res.status !== "ok") toast(t("toast.uninstall_unavailable"), "error");
+  });
+  $("quitBtn").addEventListener("click", () => api().quit_app());
+}
 
+function wireOverview() {
   $("pauseBtn").addEventListener("click", async () => {
-    const status = await window.pywebview.api.get_status();
-    await window.pywebview.api.set_paused(!status.paused);
+    const status = await api().get_status();
+    await api().set_paused(!status.paused);
   });
-
-  $("addCommandBtn").addEventListener("click", () => {
-    config.voice_commands.push({
-      command: "",
-      aliases: [],
-      type: "hotkey",
-      value: "",
-      delay: 0,
-      enabled: true,
-    });
-    renderCommands();
-    save(true);
-  });
-
   $("modelDownloadBtn").addEventListener("click", async () => {
     $("modelDownloadBtn").disabled = true;
-    $("modelDownloadBtn").textContent = I18n.t("overview.downloading");
     $("modelProgress").hidden = false;
-    await window.pywebview.api.download_models();
+    $("modelProgress").classList.add("indet");
+    await api().download_models();
   });
-
-  $("checkUpdateBtn").addEventListener("click", checkUpdates);
-  $("updateBtn").addEventListener("click", runUpdate);
-  $("openLogsBtn").addEventListener("click", () => window.pywebview.api.open_logs());
-  $("repoBtn").addEventListener("click", () => {
-    window.pywebview.api.open_external(updateInfo?.repo || "https://github.com/vxnsin/Okay-Garmin");
+  $("tryForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = $("tryInput").value.trim();
+    if (!text) return;
+    const res = await api().simulate(text);
+    $("tryResult").innerHTML = res.matched
+      ? `<b>✓</b> ${esc(res.matched)}${res.argument ? ` <span class="bl">"${esc(res.argument)}"</span>` : ""} <span class="d">(${res.score.toFixed(2)})</span>`
+      : `<span class="d">✗ ${esc(t("overview.no_match"))} (${res.score.toFixed(2)})</span>`;
   });
-
-  document.querySelectorAll(".nav-item").forEach((btn) => {
-    btn.addEventListener("click", () => showPage(btn.dataset.page));
+  $("cmdFilter").addEventListener("input", renderCommands);
+  $("cmdTypeFilter").addEventListener("change", renderCommands);
+  $("addCommandBtn").addEventListener("click", () => {
+    config.voice_commands.unshift({ command: "", aliases: [], type: "hotkey", value: "", delay: 0, enabled: true });
+    openIndex = 0;
+    $("cmdFilter").value = "";
+    $("cmdTypeFilter").value = "";
+    renderCommands();
+    const first = document.querySelector(".cmd.open input[type=text]");
+    if (first) first.focus();
+  });
+  $("restoreCmdsBtn").addEventListener("click", async () => {
+    const res = await api().add_default_commands();
+    config = await api().get_config();
+    renderCommands();
+    toast(t("toast.defaults_added", { n: res.added }));
+  });
+  $("minBtn").addEventListener("click", () => api().minimize_window());
+  $("closeBtn").addEventListener("click", () => api().hide_window());
+  document.querySelectorAll("#nav .ws").forEach((b) => b.addEventListener("click", () => showPage(b.dataset.page)));
+  document.addEventListener("keydown", (e) => {
+    if (e.target.matches("input, select, textarea") || e.ctrlKey || e.altKey || e.metaKey) return;
+    const pages = [...document.querySelectorAll("#nav .ws")];
+    const n = parseInt(e.key, 10);
+    if (n >= 1 && n <= pages.length) showPage(pages[n - 1].dataset.page);
   });
 }
-
-/* ------------------------------------------------------------------ spotify */
 
 async function refreshSpotify() {
-  const status = await window.pywebview.api.get_spotify_status();
-  const connected = status.connected;
-  $("spotifyBadge").textContent = I18n.t(connected ? "music.connected" : "music.not_connected");
-  $("spotifyBadge").classList.toggle("badge-secondary", !connected);
-  $("spotifyStatusText").textContent = I18n.t(
-    connected ? "music.connected_desc" : "music.not_connected_desc",
-  );
-  $("spotifyConnectBtn").hidden = connected;
-  $("spotifyDisconnectBtn").hidden = !connected;
-  $("spotifyRedirect").textContent = status.redirect_uri;
+  const s = await api().get_spotify_status();
+  $("spotifyBadge").textContent = s.connected ? "● " + t("music.connected") : "○ " + t("music.not_connected");
+  $("spotifyBadge").className = "r" + (s.connected ? " b" : "");
+  $("spotifyStatusText").textContent = s.connected ? t("music.connected_desc", { user: s.user || "" }) : t("music.not_connected_desc");
+  $("spotifyConnectBtn").hidden = s.connected;
+  $("spotifyDisconnectBtn").hidden = !s.connected;
 }
 
-/* ------------------------------------------------------------------ updates */
-
-async function checkUpdates() {
-  const button = $("checkUpdateBtn");
-  button.disabled = true;
-  button.textContent = I18n.t("about.checking");
-  try {
-    updateInfo = await window.pywebview.api.get_version();
-    renderUpdate(updateInfo);
-  } finally {
-    button.disabled = false;
-    button.textContent = I18n.t("about.check");
-  }
+async function checkUpdates(manual) {
+  $("updateState").textContent = t("system.checking");
+  updateInfo = await api().get_version();
+  renderUpdate(manual);
 }
 
-function renderUpdate(info) {
+function renderUpdate(manual) {
+  const info = updateInfo;
   if (!info) return;
-  updateInfo = info;
   $("aboutVersion").textContent = info.current;
-  $("sideVersion").textContent = info.current;
-  $("aboutLatest").textContent = info.checked ? info.latest : I18n.t("about.offline");
-  $("updateBanner").hidden = !info.checked;
-  $("sideUpdate").hidden = !info.update_available;
+  $("aboutLatest").textContent = info.checked ? info.latest : "–";
   $("updateBtn").hidden = !info.update_available;
-  $("updateBanner").classList.toggle("warn", info.update_available);
-  if (info.checked) {
-    $("updateText").textContent = info.update_available
-      ? I18n.t("about.update_available", { version: info.latest })
-      : I18n.t("about.up_to_date");
+  $("navUpdate").hidden = !info.update_available;
+  $("updateState").textContent = !info.checked
+    ? t("system.offline")
+    : info.update_available ? t("system.update_available", { v: info.latest }) : t("system.up_to_date");
+  if (manual && info.checked && !info.update_available) toast(t("system.up_to_date"));
+}
+
+async function startUpdate() {
+  $("updateBtn").disabled = true;
+  $("updateBox").hidden = false;
+  $("updateText").textContent = t("system.downloading");
+  const res = await api().start_update();
+  if (res.status !== "started") {
+    $("updateBtn").disabled = false;
+    toast(t("toast.update_failed") + (res.reason ? ": " + res.reason : ""), "error");
   }
 }
-
-async function runUpdate() {
-  const result = await window.pywebview.api.run_updater();
-  if (result.status === "ok") toast(I18n.t("toast.update_started"));
-  else toast(I18n.t("toast.update_failed"), "bad");
-}
-
-/* ------------------------------------------------------------------- models */
 
 function renderModels(status) {
-  const ready = status.vosk.available && status.whisper.available;
-  $("modelBanner").hidden = ready;
-  if (ready) return;
-
   const missing = [];
-  if (!status.vosk.available) missing.push("Vosk " + status.vosk.language + " (" + status.vosk.size_mb + " MB)");
-  if (!status.whisper.available) missing.push("Whisper " + status.whisper.size + " (" + status.whisper.size_mb + " MB)");
-  $("modelBannerText").textContent = I18n.t("overview.models_missing") + ": " + missing.join(", ");
+  if (!status.vosk.available) missing.push(`vosk ${status.vosk.language} (~${status.vosk.size_mb} MB)`);
+  if (!status.whisper.available) missing.push(`whisper ${status.whisper.size} (~${status.whisper.size_mb} MB)`);
+  $("modelBanner").hidden = !missing.length;
+  $("modelBannerText").textContent = t("overview.models_missing", { list: missing.join(", ") });
 }
 
-/* -------------------------------------------------------------------- events */
-
-window.ogEvent = function (event) {
-  switch (event.type) {
+window.ogEvent = function (ev) {
+  switch (ev.type) {
     case "level":
-      paintMeter(event.level);
+      lastLevel = ev.level;
+      if (meter) meter.set(ev.level);
       break;
     case "state":
-      renderState(event.state);
-      if (event.state === "error" && event.error) {
-        $("stateHint").textContent = event.error;
-      }
+      renderState(ev.state, ev);
       break;
     case "transcript":
-      refreshHistory();
+      pushHistory(ev);
       break;
-    case "model_progress": {
-      const bar = $("modelProgress");
-      bar.hidden = false;
-      // Whisper reports no byte progress, so show an indeterminate bar for it.
-      bar.classList.toggle("indeterminate", event.stage === "whisper");
-      bar.firstElementChild.style.width = Math.round(event.progress * 100) + "%";
-      $("modelBannerText").textContent = event.message;
+    case "stats":
+      renderStats(ev.stats);
       break;
-    }
+    case "timers":
+      timers = ev.timers || [];
+      renderTimers();
+      break;
+    case "timer_done":
+      toast(t("toast.timer_done", { label: ev.label }));
+      break;
+    case "model_progress":
+      $("modelBanner").hidden = false;
+      $("modelProgress").hidden = false;
+      $("modelProgress").classList.toggle("indet", ev.stage === "whisper" && ev.progress < 1);
+      $("modelProgress").firstElementChild.style.width = Math.round(ev.progress * 100) + "%";
+      $("modelBannerText").textContent = ev.message;
+      break;
     case "models_ready":
       $("modelBanner").hidden = true;
-      toast(I18n.t("toast.models_ready"), "good");
+      toast(t("toast.models_ready"));
       break;
     case "model_error":
       $("modelDownloadBtn").disabled = false;
-      $("modelDownloadBtn").textContent = I18n.t("overview.download");
-      $("modelProgress").hidden = true;
-      toast(I18n.t("toast.model_error") + ": " + event.error, "bad");
+      toast(t("toast.model_error") + ": " + ev.error, "error");
       break;
     case "update_info":
-      renderUpdate(event);
+      updateInfo = { ...ev };
+      renderUpdate(false);
+      break;
+    case "update_progress":
+      $("updateBox").hidden = false;
+      $("updateProgress").firstElementChild.style.width = Math.round(ev.progress * 100) + "%";
+      $("updateText").textContent =
+        ev.stage === "verify" ? t("system.verifying")
+        : ev.stage === "launch" ? t("system.launching")
+        : t("system.downloading") + " " + Math.round(ev.progress * 100) + "%";
+      break;
+    case "update_error":
+      $("updateBtn").disabled = false;
+      toast(t("toast.update_failed") + ": " + ev.error, "error");
       break;
     case "spotify_connected":
+      toast(t("music.connected"));
       refreshSpotify();
-      toast(I18n.t("music.connected"), "good");
       break;
     case "spotify_auth_error":
-      toast(I18n.t("music.connect_failed") + ": " + event.error, "bad");
+      toast(t("music.connect_failed") + ": " + ev.error, "error");
+      break;
+    case "executed":
+      if (!ev.ok && ev.subtitle === "not-found") toast(t("toast.app_not_found", { name: ev.title }), "error");
       break;
     case "placement_ended":
-      placing = false;
-      $("overlayPlaceBtn").textContent = I18n.t("voice.overlay_place_start");
       config.overlay.custom = true;
       paintOverlayRows();
       break;
   }
 };
 
-async function refreshHistory() {
-  const status = await window.pywebview.api.get_status();
-  renderHistory(status.history);
-}
+setInterval(() => {
+  if (wordmark && $("page-overview").classList.contains("on") && !document.hidden) {
+    wordmark.level(ACTIVE.has(state) ? Math.max(lastLevel, 0.25) : lastLevel);
+  }
+}, 90);
 
-function rerenderAll() {
-  I18n.apply();
-  fillForms();
+function rerender() {
+  fillTypeFilter();
+  fillDevices();
   renderCommands();
-  renderState(currentState);
-  paintHint();
-  refreshHistory();
+  renderHistory(history);
+  renderTimers();
+  renderExamples();
+  renderState(state);
+  renderUpdate(false);
+  refreshSpotify();
+  document.querySelectorAll("h1[data-title]").forEach((h1) => (h1.textContent = t(h1.dataset.title)));
 }
-
-/* --------------------------------------------------------------------- boot */
 
 async function boot() {
-  config = await window.pywebview.api.get_config();
-
   await I18n.load();
+  config = await api().get_config();
   I18n.setLanguage(config.ui_language);
-  document.documentElement.dataset.theme = config.theme;
+  devices = await api().get_devices();
 
-  buildMeter();
-  fillForms();
-  wireForms();
+  Mosaic.noise($("bg"));
+  buildWordmark();
+  meter = Mosaic.meter($("meter"), { w: 34, h: 7, cell: 8 });
+
+  fillTypeFilter();
+  fillDevices();
+  wireOverview();
+  wireVoice();
+  wireDisplay();
+  wireMusic();
+  wireSystem();
   renderCommands();
-  paintHint();
+  renderExamples();
+  document.querySelectorAll("h1[data-title]").forEach((h1) => (h1.textContent = t(h1.dataset.title)));
 
-  // Microphones
-  const devices = await window.pywebview.api.get_devices();
-  const select = $("inputDevice");
-  const auto = document.createElement("option");
-  auto.value = "";
-  auto.textContent = I18n.t("voice.device_default");
-  select.appendChild(auto);
-  devices.forEach((device) => {
-    const option = document.createElement("option");
-    option.value = String(device.index);
-    option.textContent = device.name;
-    select.appendChild(option);
-  });
-  select.value = config.input_device === null || config.input_device === undefined ? "" : String(config.input_device);
-
-  // Autostart is meaningless when running from source.
-  const info = await window.pywebview.api.get_app_info();
-  appInfo = info;
-  paintHint();
+  const info = await api().get_app_info();
+  $("barVersion").textContent = info.version;
+  $("aboutVersion").textContent = info.version;
   $("aboutConfig").textContent = info.config_path;
   $("aboutLogs").textContent = info.log_path;
-  $("aboutVersion").textContent = info.version;
-  $("sideVersion").textContent = info.version;
-  if (!info.frozen) {
-    $("autostartRow").classList.add("disabled");
-    $("autostartToggle").disabled = true;
-    $("autostartRow").querySelector(".row-desc").textContent = I18n.t("setting.autostart_unsupported");
-  } else {
-    $("autostartToggle").checked = await window.pywebview.api.get_autostart();
-  }
+  $("uninstallBtn").hidden = !info.frozen;
+  if (!info.frozen) $("autostartDesc").textContent = t("setting.autostart_unsupported");
+  $("autostartToggle").checked = await api().get_autostart();
 
-  const status = await window.pywebview.api.get_status();
-  renderState(status.state);
-  renderHistory(status.history);
-
-  renderModels(await window.pywebview.api.get_models_status());
+  const status = await api().get_status();
+  renderState(status.state, status);
+  history.push(...status.history);
+  renderHistory(history);
+  renderStats(status.stats);
+  timers = status.timers || [];
+  renderTimers();
+  renderModels(await api().get_models_status());
   refreshSpotify();
+  checkUpdates(false);
+  window.addEventListener("resize", () => $("page-overview").classList.contains("on") && buildWordmark());
 }
 
+const reportError = (msg) => window.pywebview && window.pywebview.api && window.pywebview.api.log_error(String(msg));
+window.addEventListener("error", (e) => reportError(`${e.message} @ ${e.filename}:${e.lineno}`));
+window.addEventListener("unhandledrejection", (e) => reportError(e.reason && e.reason.stack ? e.reason.stack : e.reason));
 window.addEventListener("pywebviewready", boot);

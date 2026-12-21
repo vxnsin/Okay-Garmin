@@ -3,361 +3,163 @@
   <head>
     <meta charset="UTF-8" />
     <title>Okay-Garmin HUD</title>
+    <link rel="stylesheet" href="css/base.css" />
     <style>
-      /* Self-contained: the HUD must not depend on the settings stylesheet. */
-      * { margin: 0; padding: 0; box-sizing: border-box; }
-
-      /* The window is opaque -- WebView2 ignores pywebview's transparency --
-         so the card colour lives on <body> and Win32 rounds the window itself. */
-      html, body {
-        height: 100%;
-        background: #101016;
-        overflow: hidden;
-        font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-        user-select: none;
-        cursor: default;
-      }
-
-      body.placing { cursor: grab; }
+      html, body { background: #000; cursor: default; }
+      body { border: 1px solid #1a2840; }
+      body::before, body::after { content: ""; position: fixed; width: 9px; height: 9px; border-color: var(--blue); border-style: solid; z-index: 5; }
+      body::before { top: 0; left: 0; border-width: 2px 0 0 2px; }
+      body::after { bottom: 0; right: 0; border-width: 0 2px 2px 0; }
+      body.placing { cursor: grab; border-color: var(--blue); }
       body.placing.dragging { cursor: grabbing; }
-
-      .hud {
-        height: 100%;
-        display: flex;
-        align-items: center;
-        gap: 15px;
-        padding: 14px 18px;
-        color: #f4f4f6;
-        opacity: 0;
-        transform: translateX(-6px);
-        transition: opacity 0.2s ease-out, transform 0.2s ease-out;
-      }
-
-      .hud.show { opacity: 1; transform: none; }
-
-      /* Squircle, not a circle: album art is square, so a rounded square keeps
-         the cover and the idle waveform in the same silhouette. */
-      .art {
-        position: relative;
-        width: 66px;
-        height: 66px;
-        flex: none;
-        border-radius: 22%;
-        overflow: hidden;
-        display: grid;
-        place-items: center;
-        background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
-        box-shadow: 0 0 0 0 rgba(139, 92, 246, 0.45);
-        transition: box-shadow 0.12s linear;
-      }
-
-      .art img {
-        position: absolute;
-        inset: 0;
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-        opacity: 0;
-        transition: opacity 0.32s ease-out;
-      }
-
-      .art img.on { opacity: 1; }
-
-      .wave {
-        display: flex;
-        align-items: center;
-        gap: 3px;
-        height: 28px;
-        transition: opacity 0.25s ease-out;
-      }
-
-      .wave.off { opacity: 0; }
-
-      .wave i {
-        width: 3px;
-        height: 6px;
-        border-radius: 2px;
-        background: rgba(255, 255, 255, 0.95);
-        transition: height 0.09s ease-out;
-      }
-
+      .hud { height: 100vh; display: flex; align-items: center; gap: 14px; padding: 0 16px; opacity: 0; transition: opacity 0.15s; }
+      .hud.show { opacity: 1; }
+      .art { width: 72px; height: 72px; flex: none; display: grid; place-items: center; position: relative; }
+      .art canvas { position: absolute; }
+      .art #cover { opacity: 0; }
+      .art.cover #cover { opacity: 1; }
+      .art.cover #wave { opacity: 0; }
       .body { flex: 1; min-width: 0; }
-
-      .label {
-        font-size: 10.5px;
-        font-weight: 600;
-        letter-spacing: 1.5px;
-        text-transform: uppercase;
-        color: #a5a9f5;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-
-      .title {
-        font-size: 15.5px;
-        font-weight: 600;
-        margin-top: 2px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        min-height: 22px;
-      }
-
-      .title.dim { color: #8f93a3; font-weight: 400; }
-
-      .subtitle {
-        font-size: 12.5px;
-        color: #8f93a3;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        height: 0;
-        opacity: 0;
-        transition: height 0.2s ease-out, opacity 0.2s ease-out;
-      }
-
-      .subtitle.on { height: 18px; opacity: 1; }
-
-      .hud.matched .art { box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.4); }
-      .hud.matched .label { color: #34d399; }
-      .hud.nomatch .label { color: #f87171; }
-      .hud.playing .label { color: #1ed760; }
-
-      /* Placement mode */
-      .done {
-        display: none;
-        flex: none;
-        font: inherit;
-        font-size: 12.5px;
-        font-weight: 600;
-        padding: 7px 14px;
-        border-radius: 9px;
-        border: 0;
-        background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
-        color: #fff;
-        cursor: pointer;
-      }
-
-      body.placing .done { display: block; }
-      body.placing .hud { opacity: 1; transform: none; }
-
-      @media (prefers-reduced-motion: reduce) {
-        .hud, .wave i, .art, .art img, .subtitle { transition: none; }
-      }
+      .label { font-size: 10.5px; letter-spacing: 1.6px; color: var(--blue); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-transform: uppercase; }
+      .label::before { content: "> "; color: var(--dim); }
+      .title { font-size: 16px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; min-height: 24px; }
+      .title.dim { color: var(--dim); font-weight: 400; }
+      .subtitle { font-size: 11.5px; color: var(--mid); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 17px; }
+      .hud.nomatch .label { color: #fff; }
+      .hud.nomatch .label::before { content: "! "; color: #fff; }
+      .hud.matched .label { color: var(--blue-l); }
+      .done { display: none; }
+      body.placing .done { display: inline-flex; }
+      body.placing .hud { opacity: 1; }
     </style>
   </head>
   <body>
     <div class="hud" id="hud">
-      <div class="art" id="art">
-        <div class="wave" id="wave"></div>
-        <img id="cover" alt="" />
-      </div>
+      <div class="art" id="art"><canvas id="wave"></canvas><canvas id="cover"></canvas></div>
       <div class="body">
-        <div class="label" id="label">Okay-Garmin</div>
-        <div class="title dim" id="title">…</div>
+        <div class="label" id="label">bereit</div>
+        <div class="title" id="title"></div>
         <div class="subtitle" id="subtitle"></div>
       </div>
-      <button class="done" id="done">Fertig</button>
+      <button class="btn pri done" id="done">fertig</button>
     </div>
-
+    <div id="crt"></div>
+    <script src="js/mosaic.js"></script>
     <script>
-      const BARS = 5;
-
-      // Replaced with the user's interface language by a "labels" event as soon
-      // as the window loads; these are only the pre-load fallback.
       let LABELS = {
-        armed: "HÖRT ZU",
-        recording: "NIMMT AUF",
-        transcribing: "ERKENNT",
-        executing: "FÜHRT AUS",
-        listening: "BEREIT",
-        no_match: "KEIN TREFFER",
-        now_playing: "LÄUFT JETZT",
-        placement: "Zieh mich an die richtige Stelle",
-        placement_done: "Fertig",
+        verifying: "prüft", armed: "hört zu", recording: "nimmt auf", transcribing: "erkennt", executing: "führt aus",
+        listening: "bereit", no_match: "kein treffer", now_playing: "läuft jetzt", timer_done: "timer abgelaufen",
+        placement: "Zieh mich an die richtige Stelle", placement_done: "fertig", notes: {}, errors: {}, notices: {},
       };
+      const $ = (id) => document.getElementById(id);
+      const hud = $("hud"), art = $("art"), label = $("label"), title = $("title"), subtitle = $("subtitle");
+      const meter = Mosaic.meter($("wave"), { w: 9, h: 9, cell: 8 });
+      let showCover = true;
 
-      const hud = document.getElementById("hud");
-      const wave = document.getElementById("wave");
-      const art = document.getElementById("art");
-      const cover = document.getElementById("cover");
-      const label = document.getElementById("label");
-      const title = document.getElementById("title");
-      const subtitle = document.getElementById("subtitle");
-      const doneBtn = document.getElementById("done");
-
-      for (let i = 0; i < BARS; i++) wave.appendChild(document.createElement("i"));
-      const bars = wave.children;
-
-      // Idle shimmer so the HUD does not look frozen while waiting for speech.
-      let level = 0;
-      setInterval(() => {
-        for (let i = 0; i < BARS; i++) {
-          const centre = 1 - Math.abs(i - (BARS - 1) / 2) / BARS;
-          const jitter = 0.45 + Math.random() * 0.55;
-          bars[i].style.height = (5 + level * 22 * centre * jitter).toFixed(1) + "px";
-        }
-        art.style.boxShadow = "0 0 0 " + (level * 9).toFixed(1) + "px rgba(139, 92, 246, 0.16)";
-      }, 70);
-
-      // Artwork only: swapping back to the waveform must not throw away the
-      // artist line, which a track without a cover still has.
-      function resetArt() {
-        cover.classList.remove("on");
-        wave.classList.remove("off");
+      function setText(l, ti, sub, dim) {
+        label.textContent = l || "";
+        title.textContent = ti || "";
+        title.classList.toggle("dim", Boolean(dim));
+        subtitle.textContent = sub || "";
       }
-
-      function clearCover() {
-        resetArt();
-        subtitle.classList.remove("on");
-        subtitle.textContent = "";
-        hud.classList.remove("playing");
-      }
-
-      function showCover(event) {
+      function plain() {
+        art.classList.remove("cover");
         hud.classList.remove("matched", "nomatch");
-        hud.classList.add("playing", "show");
-        // The note says what actually happened -- shuffle, a like, a queue add
-        // -- so the caption is not always "now playing".
-        const notes = LABELS.notes || {};
-        label.textContent = notes[event.note] || LABELS.now_playing;
-        title.textContent = event.title || "";
-        title.classList.remove("dim");
-        subtitle.textContent =
-          event.volume !== undefined && event.note === "volume"
-            ? event.volume + "%"
-            : event.subtitle || "";
-        subtitle.classList.add("on");
-
-        if (!event.image) {
-          resetArt();
-          return;
-        }
-        // Only swap the artwork once it has actually decoded, otherwise the
-        // square flashes empty between the gradient and the cover.
-        const img = new Image();
-        img.onload = function () {
-          cover.src = event.image;
-          cover.classList.add("on");
-          wave.classList.add("off");
-        };
-        img.src = event.image;
+      }
+      function errorText(code) {
+        const key = String(code || "").split(":")[0].replace(/-/g, "_");
+        return LABELS.errors[key] || code || "";
       }
 
-      /* ------------------------------------------------------- placement mode */
-
-      let dragging = false;
-      let lastX = 0;
-      let lastY = 0;
-
-      document.addEventListener("mousedown", function (e) {
-        if (!document.body.classList.contains("placing") || e.target === doneBtn) return;
-        dragging = true;
-        lastX = e.screenX;
-        lastY = e.screenY;
+      document.addEventListener("mousedown", (e) => {
+        if (!document.body.classList.contains("placing") || e.target === $("done")) return;
+        let lastX = e.screenX, lastY = e.screenY;
         document.body.classList.add("dragging");
-        e.preventDefault();
+        const move = (ev) => {
+          const dx = ev.screenX - lastX, dy = ev.screenY - lastY;
+          if (!dx && !dy) return;
+          lastX = ev.screenX;
+          lastY = ev.screenY;
+          window.pywebview.api.drag(dx, dy);
+        };
+        const up = () => {
+          document.body.classList.remove("dragging");
+          document.removeEventListener("mousemove", move);
+          document.removeEventListener("mouseup", up);
+        };
+        document.addEventListener("mousemove", move);
+        document.addEventListener("mouseup", up);
       });
+      $("done").addEventListener("click", () => window.pywebview.api.placement_done());
 
-      document.addEventListener("mousemove", function (e) {
-        if (!dragging) return;
-        const dx = e.screenX - lastX;
-        const dy = e.screenY - lastY;
-        if (dx === 0 && dy === 0) return;
-        lastX = e.screenX;
-        lastY = e.screenY;
-        // Python owns the window position; screen deltas survive the move.
-        window.pywebview.api.drag(dx, dy);
-      });
-
-      document.addEventListener("mouseup", function () {
-        dragging = false;
-        document.body.classList.remove("dragging");
-      });
-
-      doneBtn.addEventListener("click", function () {
-        window.pywebview.api.placement_done();
-      });
-
-      /* --------------------------------------------------------------- events */
-
-      window.hudEvent = function (event) {
-        switch (event.type) {
+      window.hudEvent = function (ev) {
+        switch (ev.type) {
           case "level":
-            level = event.level;
+            meter.set(ev.level);
             break;
-
           case "labels":
-            LABELS = Object.assign(LABELS, event.labels);
-            doneBtn.textContent = LABELS.placement_done;
+            LABELS = Object.assign(LABELS, ev.labels);
+            showCover = ev.show_cover !== false;
+            $("done").textContent = LABELS.placement_done;
             break;
-
           case "scale":
-            // Content scales with the window so the card stays proportionate.
-            document.body.style.zoom = event.scale || 1;
+            document.body.style.zoom = ev.scale || 1;
             break;
-
           case "placement":
-            document.body.classList.toggle("placing", Boolean(event.active));
-            if (event.active) {
-              clearCover();
-              hud.classList.add("show");
-              hud.classList.remove("matched", "nomatch", "playing");
-              label.textContent = LABELS.listening;
-              title.textContent = LABELS.placement;
-              title.classList.remove("dim");
+            document.body.classList.toggle("placing", Boolean(ev.active));
+            if (ev.active) {
+              plain();
+              setText(LABELS.listening, LABELS.placement, "", false);
             }
             break;
-
           case "wake":
-            hud.classList.remove("matched", "nomatch");
-            clearCover();
-            label.textContent = LABELS.armed;
-            title.textContent = "…";
-            title.classList.add("dim");
+            plain();
+            setText(LABELS.armed, "…", "", true);
             hud.classList.add("show");
             break;
-
           case "state":
-            if (LABELS[event.state] && !hud.classList.contains("playing")) {
-              label.textContent = LABELS[event.state];
-            }
-            if (["armed", "recording", "transcribing", "executing"].indexOf(event.state) !== -1) {
-              hud.classList.add("show");
-            } else if (!document.body.classList.contains("placing")) {
-              hud.classList.remove("show");
-              level = 0;
+            if (LABELS[ev.state] && !art.classList.contains("cover") && !hud.classList.contains("matched") && !hud.classList.contains("nomatch"))
+              label.textContent = LABELS[ev.state];
+            if (["armed", "recording", "transcribing", "executing"].includes(ev.state)) hud.classList.add("show");
+            if (ev.state === "armed") {
+              plain();
+              setText(LABELS.armed, "…", "", true);
             }
             break;
-
           case "transcript":
-            if (event.text) {
-              title.textContent = event.text;
-              title.classList.remove("dim");
-            }
-            hud.classList.toggle("matched", Boolean(event.matched));
-            hud.classList.toggle("nomatch", !event.matched);
-            label.textContent = event.matched ? event.matched.toUpperCase() : LABELS.no_match;
+            plain();
+            hud.classList.add("show", ev.matched ? "matched" : "nomatch");
+            setText(ev.matched ? ev.matched.replace("{}", "…") : LABELS.no_match, ev.text || "…", ev.argument ? "„" + ev.argument + "“" : "", !ev.text);
             break;
-
-          case "now_playing":
-            showCover(event);
-            break;
-
-          case "spotify_error": {
-            hud.classList.remove("playing", "matched");
-            hud.classList.add("nomatch", "show");
-            label.textContent = "SPOTIFY";
-            // Error codes arrive as "premium-required"; look up a readable
-            // sentence and fall back to the raw code.
-            const errors = LABELS.errors || {};
-            const key = String(event.error || "").split(":")[0].replace(/-/g, "_");
-            title.textContent = errors[key] || event.error || "";
-            title.classList.remove("dim");
-            clearCover();
+          case "notice": {
+            plain();
+            hud.classList.add("show", ev.ok ? "matched" : "nomatch");
+            const caption = LABELS.notices[ev.kind] || ev.kind || "";
+            if (ev.ok) setText(caption, ev.title || ev.subtitle, ev.title ? ev.subtitle : "", false);
+            else setText(caption, errorText(ev.subtitle) || ev.title, ev.title, false);
             break;
           }
+          case "timer_done":
+            plain();
+            hud.classList.add("show", "matched");
+            setText(LABELS.timer_done, ev.label, "", false);
+            break;
+          case "now_playing": {
+            hud.classList.remove("matched", "nomatch");
+            hud.classList.add("show");
+            const note = LABELS.notes[ev.note] || LABELS.now_playing;
+            const sub = ev.note === "volume" && ev.volume !== undefined ? ev.volume + " %" : ev.subtitle || "";
+            setText(note, ev.title || "", sub, false);
+            if (ev.image && showCover) {
+              Mosaic.image($("cover"), ev.image, { w: 18, h: 18, cell: 4 }).then((ok) => art.classList.toggle("cover", ok));
+            } else art.classList.remove("cover");
+            break;
+          }
+          case "spotify_error":
+            plain();
+            hud.classList.add("show", "nomatch");
+            setText("spotify", errorText(ev.error), "", false);
+            break;
         }
       };
     </script>

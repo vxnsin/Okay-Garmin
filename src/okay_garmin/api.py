@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
+import tempfile
 import threading
 import webbrowser
+from pathlib import Path
 from typing import Any
 
 from . import autostart
@@ -17,8 +18,9 @@ from .logging_setup import get_logger
 from .paths import app_dir, is_frozen, log_dir, web_dir
 from .spotify import SpotifyError
 from .stt.audio import list_input_devices
+from .stt import matching
 from .stt.matching import SLOT
-from .updater.core import check_for_update
+from .updater.core import UpdateError, check_for_update, download_verified_setup
 from .version import GITHUB_URL, WAKE_WORD, __version__
 
 log = get_logger("api")
@@ -66,6 +68,9 @@ class Api:
             self._app.tray.refresh()
 
         return {"status": "ok"}
+
+    def log_error(self, message: str) -> None:
+        log.error("UI: %s", str(message)[:2000])
 
     def get_translations(self) -> dict[str, Any]:
         """Bundled UI strings.
@@ -150,20 +155,48 @@ class Api:
         self._app.engine.set_paused(bool(paused))
         return {"status": "ok", "paused": self._app.engine.paused}
 
-    def test_command(self, index: int) -> dict[str, Any]:
+    def test_command(self, index: int, argument: str = "") -> dict[str, Any]:
         """Run a configured command from the UI, without speaking."""
         commands = config_module.get("voice_commands", [])
         if not 0 <= index < len(commands):
             return {"status": "error", "reason": "out-of-range"}
 
         command = commands[index]
-        # A {} command carries a song or playlist name that only speech can
-        # supply. Running it here would do nothing and report success.
-        if SLOT in (command.get("command") or ""):
-            return {"status": "needs-speech"}
+        argument = (argument or "").strip()
+        if SLOT in (command.get("command") or "") and not argument:
+            return {"status": "needs-argument"}
 
-        self._app.engine.run_command(command)
+        self._app.engine.run_command(command, argument)
         return {"status": "ok"}
+
+    def simulate(self, text: str) -> dict[str, Any]:
+        """Match typed text the way a spoken command would be matched, without running it."""
+        cfg = config_module.get_config()
+        _, remainder, _ = matching.split_wake(text)
+        command, score, argument = matching.best_command(
+            remainder or text,
+            cfg.get("voice_commands", []),
+            float(cfg.get("match_threshold", 0.72)),
+        )
+        return {
+            "matched": command.get("command") if command else None,
+            "type": command.get("type") if command else None,
+            "argument": argument,
+            "score": round(score, 2),
+        }
+
+    def add_default_commands(self) -> dict[str, Any]:
+        cfg = config_module.get_config()
+        existing = {c.get("command", "").strip().lower() for c in cfg.get("voice_commands", [])}
+        language = cfg.get("stt", {}).get("language", "de")
+        added = [
+            c for c in config_module.default_commands(language)
+            if c["command"].strip().lower() not in existing
+        ]
+        if added:
+            cfg["voice_commands"] = cfg.get("voice_commands", []) + added
+            config_module.set_config(cfg)
+        return {"status": "ok", "added": len(added)}
 
     # ------------------------------------------------------------------ models
 
@@ -205,23 +238,44 @@ class Api:
         info["repo"] = GITHUB_URL
         return info
 
-    def run_updater(self) -> dict[str, Any]:
-        if is_frozen():
-            updater = app_dir() / "update.exe"
-            if not updater.is_file():
-                return {"status": "error", "reason": "updater-missing"}
-            command = [str(updater)]
-        else:
-            command = [sys.executable, "-m", "okay_garmin.updater"]
+    def start_update(self) -> dict[str, Any]:
+        if not is_frozen():
+            return {"status": "error", "reason": "source-build"}
 
+        def progress(fraction: float) -> None:
+            self._app.broadcast({"type": "update_progress", "stage": "download", "progress": fraction})
+
+        def worker() -> None:
+            try:
+                target = Path(tempfile.gettempdir()) / "Okay-Garmin-update"
+                setup, version = download_verified_setup(target, progress)
+                self._app.broadcast({"type": "update_progress", "stage": "launch", "progress": 1.0})
+                log.info("Starting the %s setup", version)
+                subprocess.Popen(
+                    [str(setup), "--update", "--wait", str(os.getpid())],
+                    close_fds=True,
+                )
+            except (UpdateError, OSError) as exc:
+                log.error("Update failed: %s", exc)
+                self._app.broadcast({"type": "update_error", "error": str(exc)})
+                return
+            except Exception as exc:
+                log.exception("Update crashed")
+                self._app.broadcast({"type": "update_error", "error": str(exc)})
+                return
+            self._app.quit()
+
+        threading.Thread(target=worker, name="update", daemon=True).start()
+        return {"status": "started"}
+
+    def uninstall(self) -> dict[str, Any]:
+        uninstaller = app_dir() / "uninstall.exe"
+        if not is_frozen() or not uninstaller.is_file():
+            return {"status": "error", "reason": "not-installed"}
         try:
-            subprocess.Popen(command, close_fds=True)
+            subprocess.Popen([str(uninstaller), "--uninstall"], close_fds=True)
         except OSError as exc:
-            log.error("Could not start the updater: %s", exc)
             return {"status": "error", "reason": str(exc)}
-
-        # The updater signals us to quit once it has verified the download,
-        # so we don't tear ourselves down here.
         return {"status": "ok"}
 
     def get_app_info(self) -> dict[str, Any]:
@@ -292,6 +346,11 @@ class Api:
         return {"status": "ok"}
 
     # ------------------------------------------------------------------ window
+
+    def minimize_window(self) -> dict[str, Any]:
+        if self._app.window is not None:
+            self._app.window.minimize()
+        return {"status": "ok"}
 
     def hide_window(self) -> dict[str, Any]:
         self._app.hide_settings()

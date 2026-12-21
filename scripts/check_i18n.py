@@ -26,6 +26,10 @@ DYNAMIC_PREFIXES = (
     "media.",
     "spotify.",
     "hud.",
+    "help.",
+    "system.",
+    "info.",
+    "timer.",
 )
 
 

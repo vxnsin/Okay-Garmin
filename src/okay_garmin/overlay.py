@@ -20,6 +20,7 @@ put it wherever they like; the HUD page calls back through OverlayApi.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import threading
 import time
@@ -33,13 +34,16 @@ from . import config as config_module
 from .logging_setup import get_logger
 from .paths import web_dir
 
+# These calls send messages to the GUI thread. ctypes drops the GIL while waiting; pywin32 does not, which deadlocks.
+_user32 = ctypes.windll.user32
+
 log = get_logger("overlay")
 
 BASE_WIDTH = 430
 BASE_HEIGHT = 118
 MARGIN = 48
 TASKBAR_ALLOWANCE = 40
-CORNER_RADIUS = 22
+CORNER_RADIUS = 0
 MIN_SCALE = 0.7
 MAX_SCALE = 2.0
 
@@ -184,7 +188,7 @@ class Overlay:
         try:
             style = win32gui.GetWindowLong(self._hwnd, win32con.GWL_EXSTYLE)
             style = (style | _PASSIVE) if passive else (style & ~_PASSIVE) | win32con.WS_EX_TOOLWINDOW
-            win32gui.SetWindowLong(self._hwnd, win32con.GWL_EXSTYLE, style)
+            _user32.SetWindowLongW(self._hwnd, win32con.GWL_EXSTYLE, style)
         except Exception as exc:
             log.warning("Could not change HUD input handling: %s", exc)
 
@@ -198,7 +202,7 @@ class Overlay:
             flags = win32con.SWP_NOACTIVATE | win32con.SWP_NOZORDER
             if not self._visible:
                 flags |= win32con.SWP_NOREDRAW
-            win32gui.SetWindowPos(self._hwnd, 0, x, y, width, height, flags)
+            _user32.SetWindowPos(self._hwnd, 0, x, y, width, height, flags)
         except Exception as exc:
             log.debug("Could not place the HUD: %s", exc)
         self._round_corners()
@@ -211,14 +215,14 @@ class Overlay:
         window than we asked for, and a region built from our own numbers
         would push the lower-right corner outside the window.
         """
-        if self._hwnd is None:
+        if self._hwnd is None or not CORNER_RADIUS:
             return
         try:
             left, top, right, bottom = win32gui.GetWindowRect(self._hwnd)
             region = win32gui.CreateRoundRectRgn(
                 0, 0, right - left + 1, bottom - top + 1, CORNER_RADIUS * 2, CORNER_RADIUS * 2
             )
-            win32gui.SetWindowRgn(self._hwnd, region, True)
+            _user32.SetWindowRgn(self._hwnd, int(region), True)
         except Exception as exc:
             log.debug("Could not round the HUD corners: %s", exc)
 
@@ -278,7 +282,7 @@ class Overlay:
         y = int(_clamp(top + dy, 0, max(0, screen_h - height)))
 
         try:
-            win32gui.SetWindowPos(
+            _user32.SetWindowPos(
                 self._hwnd, 0, x, y, 0, 0,
                 win32con.SWP_NOSIZE | win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE,
             )
@@ -305,11 +309,11 @@ class Overlay:
         try:
             # SHOWNOACTIVATE keeps focus where it is, which matters for a HUD
             # that pops up while the user is typing somewhere else.
-            win32gui.ShowWindow(
+            _user32.ShowWindow(
                 self._hwnd,
                 win32con.SW_SHOW if activate else win32con.SW_SHOWNOACTIVATE,
             )
-            win32gui.SetWindowPos(
+            _user32.SetWindowPos(
                 self._hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0,
                 win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE,
             )
@@ -332,7 +336,7 @@ class Overlay:
         if self._hwnd is None or self._placing:
             return
         try:
-            win32gui.ShowWindow(self._hwnd, win32con.SW_HIDE)
+            _user32.ShowWindow(self._hwnd, win32con.SW_HIDE)
         except Exception as exc:
             log.debug("Could not hide the HUD: %s", exc)
         self._visible = False
@@ -365,6 +369,11 @@ class Overlay:
             # Worth a longer look than a plain command: there is artwork to see.
             self.show()
             self.hide(after=hide_after * 2.5)
+        elif kind in ("notice", "timer_done", "spotify_error"):
+            self.show()
+            self.hide(after=hide_after * (3 if kind == "timer_done" else 1.5))
+        elif kind == "transcript" and self._visible:
+            self.hide(after=hide_after)
         elif kind == "level" and not self._visible:
             # No point forwarding 20 level events a second to a hidden window.
             return
@@ -385,18 +394,24 @@ class Overlay:
             return
 
         labels = {
-            state: strings.get(f"state.{state}", state).upper()
-            for state in ("listening", "armed", "recording", "transcribing", "executing")
+            state: strings.get(f"state.{state}", state)
+            for state in ("listening", "verifying", "armed", "recording", "transcribing", "executing")
         }
-        labels["no_match"] = strings.get("overview.no_match", "no match").upper()
-        labels["now_playing"] = strings.get("hud.now_playing", "now playing").upper()
+        labels["no_match"] = strings.get("overview.no_match", "no match")
+        labels["now_playing"] = strings.get("hud.now_playing", "now playing")
+        labels["timer_done"] = strings.get("hud.timer_done", "timer finished")
         labels["placement"] = strings.get("hud.placement", "Drag me into place")
         labels["placement_done"] = strings.get("hud.placement_done", "Done")
 
         # Captions for Spotify results and failures, keyed the way the engine
         # reports them.
+        labels["notices"] = {
+            key[len("hud.notice.") :]: value
+            for key, value in strings.items()
+            if key.startswith("hud.notice.")
+        }
         labels["notes"] = {
-            key[len("hud.note.") :]: value.upper()
+            key[len("hud.note.") :]: value
             for key, value in strings.items()
             if key.startswith("hud.note.")
         }
@@ -405,7 +420,11 @@ class Overlay:
             for key, value in strings.items()
             if key.startswith("hud.err.")
         }
-        self._push({"type": "labels", "labels": labels})
+        self._push({
+            "type": "labels",
+            "labels": labels,
+            "show_cover": config_module.get("overlay.show_cover", True),
+        })
 
     def _push(self, event: dict[str, Any]) -> None:
         if not self._ready.is_set() or self.window is None:

@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from okay_garmin import actions, config as config_module  # noqa: E402
 from okay_garmin.engine import VoiceEngine  # noqa: E402
+from okay_garmin.version import WAKE_WORD  # noqa: E402
 from okay_garmin.logging_setup import setup_logging  # noqa: E402
 from okay_garmin.stt.audio import list_input_devices  # noqa: E402
 
@@ -57,9 +58,11 @@ def main() -> int:
         config_module.set_config(cfg)
 
     if args.no_execute:
-        actions.execute = lambda command: print(  # type: ignore[assignment]
-            f"    [dry run] would execute {command.get('type')} {command.get('value')!r}"
-        ) or True
+        def dry_run(command, argument="", language="de"):
+            print(f"    [dry run] would execute {command.get('type')} {command.get('value')!r} {argument!r}")
+            return actions.result(True, command.get("command", ""))
+
+        actions.execute = dry_run  # type: ignore[assignment]
 
     engine = VoiceEngine()
 
@@ -87,7 +90,7 @@ def main() -> int:
     engine.subscribe(on_event)
 
     cfg = config_module.get_config()
-    print(f"Wake word : {cfg['wake_word']!r}")
+    print(f"Wake word : {WAKE_WORD!r}")
     print(f"Language  : {cfg['stt']['language']}   Whisper: {cfg['stt']['whisper_model']}")
     print(f"Commands  : {[c['command'] for c in cfg['voice_commands']]}")
     print("Ctrl+C to stop.\n")
