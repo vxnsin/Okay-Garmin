@@ -1,7 +1,7 @@
 name: Release
 
 # Tag a version to publish it:
-#   git tag v2.0.0 && git push origin v2.0.0
+#   git tag v3.0.0 && git push origin v3.0.0
 on:
   push:
     tags: ["v*"]

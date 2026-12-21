@@ -132,3 +132,32 @@ def download(url: str, target: Path, progress=None) -> Path:
                 if progress and total:
                     progress(done / total)
     return target
+
+
+class UpdateError(Exception):
+    pass
+
+
+def download_verified_setup(target_dir: Path, progress=None) -> tuple[Path, str]:
+    """Fetch the latest setup and check it against latest.json. Returns (path, version)."""
+    release = fetch_latest_release()
+    if release is None:
+        raise UpdateError("offline")
+    latest = parse_version(release.get("tag_name", ""))
+    if latest is None or latest <= current_version():
+        raise UpdateError("no-update")
+
+    manifest = fetch_manifest(release)
+    if not manifest or not manifest.get("sha256"):
+        raise UpdateError("no-manifest")
+    asset = _find_asset(release, lambda name: name == manifest.get("setup"))
+    if asset is None:
+        raise UpdateError("no-setup")
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / asset["name"]
+    download(asset["browser_download_url"], target, progress)
+    if sha256_file(target).lower() != str(manifest["sha256"]).lower():
+        target.unlink(missing_ok=True)
+        raise UpdateError("checksum-mismatch")
+    return target, f"v{latest}"

@@ -67,7 +67,7 @@ def build_stub() -> str:
             {"index": 3, "name": "USB Headset (Logitech)", "default": False},
         ],
         "get_app_info": {
-            "version": "v2.0.0",
+            "version": "v3.0.0",
             "wake_word": "okay garmin",
             "repo": "https://github.com/vxnsin/Okay-Garmin",
             "frozen": True,
@@ -79,10 +79,12 @@ def build_stub() -> str:
             "paused": False,
             "error": None,
             "history": [
-                {"text": "musik pause bitte", "matched": "musik pause", "score": 0.88},
-                {"text": "wie spaet ist es", "matched": None, "score": 0.41},
-                {"text": "video speichern", "matched": "video speichern", "score": 0.97},
+                {"text": "musik pause bitte", "matched": "musik pause", "type": "hotkey", "score": 0.88, "at": 1766300000},
+                {"text": "ich geh kurz raus", "matched": None, "score": 0.41, "at": 1766300060},
+                {"text": "timer 5 minuten", "matched": "timer {}", "type": "timer", "argument": "5 minuten", "score": 0.97, "at": 1766300120},
             ],
+            "timers": [{"id": 1, "label": "5 Minuten", "ends_at": 4102444800}],
+            "stats": {"wake": 14, "commands": 11, "rejected": 3},
         },
         "get_models_status": {
             "vosk": {"language": "de", "available": True, "supported": True, "size_mb": 45},
@@ -96,8 +98,8 @@ def build_stub() -> str:
             "redirect_uri": "http://127.0.0.1:8888/callback",
         },
         "get_version": {
-            "current": "v2.0.0",
-            "latest": "v2.1.0",
+            "current": "v3.0.0",
+            "latest": "v3.1.0",
             "update_available": True,
             "checked": True,
             "repo": "https://github.com/vxnsin/Okay-Garmin",
@@ -110,6 +112,8 @@ def build_stub() -> str:
         "window.pywebview = { api: new Proxy({}, { get: (_t, name) => async (arg) => {\n"
         "  if (name in STUB) return STUB[name];\n"
         "  if (name === 'set_autostart') return { status: 'ok', enabled: arg, supported: true };\n"
+        "  if (name === 'simulate') return { matched: 'timer {}', argument: '5 minuten', score: 0.93 };\n"
+        "  if (name === 'add_default_commands') return { status: 'ok', added: 0 };\n"
         "  return { status: 'ok' };\n"
         "} }) };\n"
         "window.addEventListener('load', () => setTimeout(() => {\n"
@@ -127,12 +131,13 @@ def inline_assets(html: str) -> str:
     Preview hosts may serve the file from a data: URL, where relative paths
     resolve to nothing -- a self-contained page renders the same everywhere.
     """
-    css = (WEB / "css" / "app.css").read_text(encoding="utf-8")
-    html = html.replace(
-        '<link rel="stylesheet" href="css/app.css" />',
-        f"<style>\n{css}\n</style>",
-    )
-    for name in ("i18n", "hotkey", "app"):
+    for name in ("base", "app"):
+        css = (WEB / "css" / f"{name}.css").read_text(encoding="utf-8")
+        html = html.replace(
+            f'<link rel="stylesheet" href="css/{name}.css" />',
+            f"<style>\n{css}\n</style>",
+        )
+    for name in ("mosaic", "i18n", "hotkey", "app"):
         script = (WEB / "js" / f"{name}.js").read_text(encoding="utf-8")
         html = html.replace(
             f'<script src="js/{name}.js"></script>',

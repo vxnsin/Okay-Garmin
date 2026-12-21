@@ -1,10 +1,9 @@
-"""Stage 1: always-on wake-word detection with Vosk.
+"""Stage 1: an always-on, cheap spotter for the start of the wake word.
 
-The trick that makes this cheap enough to run permanently is the restricted
-grammar: instead of decoding against the model's full vocabulary, Vosk is
-given just the wake word plus "[unk]". That cuts idle CPU to a few percent of
-one core and, as a bonus, sharply reduces false triggers -- there is almost
-nothing else it *can* output.
+"garmin" is not in the vocabulary of any small Vosk model, and Vosk silently
+drops unknown words from a grammar. v2 relied on that grammar and never fired.
+Vosk now only listens for "okay"/"ok" followed by anything; Whisper decides
+afterwards whether "Garmin" really followed (see matching.split_wake).
 """
 
 from __future__ import annotations
@@ -12,47 +11,36 @@ from __future__ import annotations
 import json
 
 from ..logging_setup import get_logger
-from .matching import normalize, phrase_score
 
 log = get_logger("wake")
 
+GRAMMAR = ["okay [unk]", "ok [unk]", "okay", "ok", "[unk]"]
+TRIGGER_WORDS = {"okay", "ok"}
 
-class WakeWordDetector:
-    def __init__(self, model_path: str, wake_word: str, threshold: float = 0.75) -> None:
-        from vosk import KaldiRecognizer, Model, SetLogLevel
 
-        SetLogLevel(-1)  # Vosk is extremely chatty on stdout otherwise.
+class WakeSpotter:
+    def __init__(self, model_path: str) -> None:
+        from vosk import Model, SetLogLevel
 
-        self.wake_word = normalize(wake_word)
-        self.threshold = threshold
+        SetLogLevel(-1)
         self._model = Model(model_path)
         self._recognizer = self._build_recognizer()
-        log.info("Wake word detector ready for %r", wake_word)
+        log.info("Wake spotter ready")
 
     def _build_recognizer(self):
         from vosk import KaldiRecognizer
 
         from .audio import SAMPLE_RATE
 
-        grammar = json.dumps([self.wake_word, "[unk]"], ensure_ascii=False)
-        recognizer = KaldiRecognizer(self._model, SAMPLE_RATE, grammar)
+        recognizer = KaldiRecognizer(self._model, SAMPLE_RATE, json.dumps(GRAMMAR))
         recognizer.SetWords(False)
         return recognizer
 
-    def set_wake_word(self, wake_word: str) -> None:
-        new = normalize(wake_word)
-        if new == self.wake_word:
-            return
-        self.wake_word = new
-        self._recognizer = self._build_recognizer()
-        log.info("Wake word changed to %r", wake_word)
-
     def reset(self) -> None:
-        """Clear decoder state, e.g. after a command ran."""
         self._recognizer = self._build_recognizer()
 
-    def accept(self, block: bytes) -> tuple[bool, str]:
-        """Feed one audio block. Returns (wake_detected, recognised_text)."""
+    def accept(self, block: bytes) -> bool:
+        """Feed one block; True as soon as an "okay" is heard."""
         try:
             if self._recognizer.AcceptWaveform(block):
                 text = json.loads(self._recognizer.Result()).get("text", "")
@@ -60,14 +48,9 @@ class WakeWordDetector:
                 text = json.loads(self._recognizer.PartialResult()).get("partial", "")
         except Exception as exc:
             log.warning("Vosk decode failed: %s", exc)
-            return False, ""
+            return False
 
-        if not text:
-            return False, ""
-
-        score = phrase_score(text, self.wake_word)
-        if score >= self.threshold:
-            log.debug("Wake word hit: %r (%.2f)", text, score)
+        if TRIGGER_WORDS.intersection(text.split()):
             self.reset()
-            return True, text
-        return False, text
+            return True
+        return False

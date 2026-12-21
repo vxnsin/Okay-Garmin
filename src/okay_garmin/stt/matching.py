@@ -142,6 +142,53 @@ def slot_score(text: str, phrase: str) -> tuple[float, str]:
     return score, argument
 
 
+WAKE_KEY = "okgarmin"
+WAKE_THRESHOLD = 0.72
+_OK_PREFIX = re.compile(r"^(okay|okey|okee|okai|okej|oke|oki|ok)")
+
+
+def _wake_key(words: list[str]) -> str | None:
+    joined = "".join(fold(word) for word in words)
+    match = _OK_PREFIX.match(joined)
+    if match is None:
+        return None
+    return "ok" + joined[match.end():]
+
+
+def split_wake(text: str, search_words: int = 6) -> tuple[bool, str, float]:
+    """Find "Okay Garmin" near the start of a Whisper transcript.
+
+    Whisper writes the brand in many ways ("Ok, Garmin", "Okigamen", "Ok,
+    Gamen"), so one to three words are glued together and compared as one
+    key. Returns (found, the words after it, score).
+    """
+    words = text.split()
+    best_score, best_end = 0.0, 0
+    for start in range(min(search_words, len(words))):
+        for width in (1, 2, 3):
+            if start + width > len(words):
+                break
+            key = _wake_key(words[start : start + width])
+            if key is None:
+                break
+            score = similarity(key, WAKE_KEY)
+            if score > best_score:
+                best_score, best_end = score, start + width
+    if best_score >= WAKE_THRESHOLD:
+        return True, " ".join(words[best_end:]).strip(" ,.!?;:-"), best_score
+    return False, text, best_score
+
+
+def extract_number(text: str) -> float | None:
+    """First number in free text, digits or a spoken word ("fünf" -> 5)."""
+    for word in normalize(text.replace(",", ".")).split():
+        try:
+            return float(word)
+        except ValueError:
+            continue
+    return None
+
+
 SHORT_PHRASE_CHARS = 12
 SHORT_PHRASE_PENALTY = 0.02
 
@@ -170,6 +217,8 @@ def best_command(text: str, commands: list[dict], threshold: float = 0.72):
     without the length tiebreak the shorter one would shadow the longer one
     permanently.
     """
+    # Whisper joins words it thinks belong together: "Google-Wetter Berlin".
+    text = re.sub(r"(?<=\w)-(?=\w)", " ", text)
     best: dict | None = None
     best_score = 0.0
     best_length = 0

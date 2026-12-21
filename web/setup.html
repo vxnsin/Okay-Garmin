@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Okay-Garmin Setup</title>
+    <link rel="stylesheet" href="css/base.css" />
+    <style>
+      body { display: flex; flex-direction: column; overflow: hidden; }
+      #bar .t { color: var(--mid); padding: 0 10px; }
+      #bar .lang { color: var(--dim); background: none; border: 0; font: inherit; padding: 0 8px; cursor: pointer; height: 100%; }
+      #bar .lang.on { color: #fff; }
+      main { flex: 1; display: grid; grid-template-columns: 250px 1fr; gap: 0; position: relative; z-index: 1; min-height: 0; }
+      aside { border-right: 1px solid var(--line); padding: 26px 20px; display: flex; flex-direction: column; gap: 14px; background: rgba(0, 0, 0, 0.75); }
+      aside canvas { display: block; image-rendering: pixelated; }
+      aside .ver { color: var(--dim); font-size: 11px; }
+      aside ol { list-style: none; margin-top: 10px; font-size: 12px; color: var(--dim); display: grid; gap: 8px; }
+      aside ol li::before { content: "○ "; }
+      aside ol li.on { color: #fff; }
+      aside ol li.on::before { content: "● "; color: var(--blue); }
+      aside ol li.ok::before { content: "✓ "; color: var(--blue); }
+      aside .foot { margin-top: auto; color: var(--dim); font-size: 10.5px; line-height: 1.6; }
+      section { padding: 26px 28px; display: none; flex-direction: column; gap: 14px; min-height: 0; }
+      section.on { display: flex; animation: glitchIn 0.3s ease-out both; }
+      h1 { font-size: 22px; color: #fff; text-shadow: 0 0 18px rgba(47, 123, 255, 0.35); }
+      h1 .b { color: var(--blue); }
+      p { color: var(--mid); font-size: 12.5px; line-height: 1.65; }
+      .row { display: flex; gap: 8px; align-items: center; }
+      .row input[type="text"] { flex: 1; }
+      .opts { display: grid; gap: 10px; padding: 12px 14px; }
+      .opts .tog span { color: var(--fg); }
+      .opts .tog span::before { margin-right: 8px; }
+      .opts .tog input:checked + span { color: #fff; }
+      .opts .tog input:checked + span::before { color: var(--blue); }
+      .note { border-left: 2px solid var(--blue); padding: 6px 12px; font-size: 11.5px; color: var(--mid); background: rgba(13, 42, 92, 0.25); }
+      .acts { margin-top: auto; display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
+      .acts .l { margin-right: auto; }
+      .stage { color: var(--mid); font-size: 12px; }
+      .stage b { color: #fff; font-weight: 400; }
+      #meter { display: block; image-rendering: pixelated; margin: 6px 0; }
+      .err { color: #fff; border-left: 2px solid #fff; padding: 6px 12px; font-size: 12px; background: #0d1a33; word-break: break-word; }
+      .lbl { font-size: 11px; color: var(--dim); }
+    </style>
+  </head>
+  <body>
+    <div id="bg"></div>
+    <div id="crt"></div>
+    <header id="bar">
+      <span class="logo pywebview-drag-region">◆ okay<i>-garmin</i></span>
+      <span class="t pywebview-drag-region" id="barTitle"></span>
+      <div class="grow pywebview-drag-region"></div>
+      <button class="lang" data-lang="de">de</button>
+      <button class="lang" data-lang="en">en</button>
+      <button class="wbtn" id="minBtn">_</button>
+      <button class="wbtn x" id="closeBtn">×</button>
+    </header>
+
+    <main>
+      <aside>
+        <div><canvas id="mark1"></canvas><canvas id="mark2" style="margin-top: 6px"></canvas></div>
+        <div class="ver" id="ver"></div>
+        <ol id="steps"></ol>
+        <div class="foot" data-t="foot"></div>
+      </aside>
+
+      <section id="s-welcome">
+        <h1 data-t="welcome_title"></h1>
+        <p data-t="welcome_text"></p>
+        <div>
+          <div class="lbl" data-t="folder"></div>
+          <div class="row" style="margin-top: 6px">
+            <input type="text" id="dir" spellcheck="false" />
+            <button class="btn" id="pickBtn" data-t="browse"></button>
+          </div>
+        </div>
+        <div class="box opts">
+          <label class="tog"><input type="checkbox" id="optAutostart" checked /><span data-t="opt_autostart"></span></label>
+          <label class="tog"><input type="checkbox" id="optDesktop" /><span data-t="opt_desktop"></span></label>
+        </div>
+        <div class="note" data-t="models_note"></div>
+        <div class="acts">
+          <button class="btn ghost" data-close data-t="cancel"></button>
+          <button class="btn pri" id="installBtn" data-t="install"></button>
+        </div>
+      </section>
+
+      <section id="s-uninstall">
+        <h1 data-t="un_title"></h1>
+        <p data-t="un_text"></p>
+        <div class="box opts">
+          <label class="tog"><input type="checkbox" id="optData" /><span data-t="opt_data"></span></label>
+        </div>
+        <div class="note" data-t="un_note"></div>
+        <div class="acts">
+          <button class="btn ghost" data-close data-t="cancel"></button>
+          <button class="btn warn" id="uninstallBtn" data-t="uninstall"></button>
+        </div>
+      </section>
+
+      <section id="s-progress">
+        <h1 id="progTitle"></h1>
+        <canvas id="meter"></canvas>
+        <div class="progress" id="prog"><i></i></div>
+        <div class="stage"><b id="pct">0%</b> · <span id="stage"></span></div>
+        <div class="err" id="err" hidden></div>
+        <div class="acts"><button class="btn" id="errClose" data-close data-t="close" hidden></button></div>
+      </section>
+
+      <section id="s-done">
+        <h1 id="doneTitle"></h1>
+        <p id="doneText"></p>
+        <div class="box opts" id="launchBox">
+          <label class="tog"><input type="checkbox" id="optLaunch" checked /><span data-t="opt_launch"></span></label>
+        </div>
+        <div class="acts"><button class="btn pri" id="finishBtn" data-t="finish"></button></div>
+      </section>
+    </main>
+
+    <script src="js/mosaic.js"></script>
+    <script>
+      const T = {
+        de: {
+          setup: "setup", uninstaller: "deinstallation", updater: "update",
+          foot: "Offline-Sprachsteuerung für Windows.\nKeine Adminrechte, keine Cloud.",
+          step_options: "optionen", step_install: "installieren", step_done: "fertig", step_confirm: "bestätigen", step_remove: "entfernen",
+          welcome_title: "Okay-Garmin <span class='b'>installieren</span>",
+          welcome_text: "Sag „Okay Garmin“ und dann, was dein PC tun soll. Die Erkennung läuft komplett auf deinem Rechner.",
+          folder: "zielordner", browse: "ändern",
+          opt_autostart: "mit Windows starten", opt_desktop: "Verknüpfung auf dem Desktop",
+          models_note: "Beim ersten Start lädt Okay-Garmin einmalig rund 190 MB Sprachmodelle. Danach braucht die Erkennung kein Internet mehr.",
+          cancel: "abbrechen", install: "installieren", close: "schließen", finish: "fertig",
+          un_title: "Okay-Garmin <span class='b'>entfernen</span>",
+          un_text: "Programm, Verknüpfungen und Autostart werden entfernt.",
+          opt_data: "auch Einstellungen, Protokolle und Sprachmodelle löschen",
+          un_note: "Ohne Häkchen bleiben deine Befehle erhalten, falls du Okay-Garmin später wieder installierst.",
+          uninstall: "deinstallieren",
+          prog_install: "Wird installiert …", prog_update: "Wird aktualisiert …", prog_uninstall: "Wird entfernt …",
+          wait: "warte, bis Okay-Garmin beendet ist", close_app: "Okay-Garmin wird beendet", clean: "alte Dateien aufräumen",
+          copy: "Dateien kopieren", register: "in Windows eintragen", shortcuts: "Verknüpfungen", files: "Dateien löschen",
+          data: "Einstellungen löschen", done: "fertig",
+          done_install: "Fertig.", done_install_text: "Okay-Garmin wartet im Infobereich unten rechts. Sag „Okay Garmin“, um loszulegen.",
+          done_update: "Aktualisiert.", done_update_text: "Okay-Garmin startet gleich neu.",
+          done_uninstall: "Entfernt.", done_uninstall_text: "Okay-Garmin ist nicht mehr auf diesem PC.",
+          opt_launch: "Okay-Garmin jetzt starten",
+          failed: "Das hat nicht geklappt:", installed: "installiert",
+        },
+        en: {
+          setup: "setup", uninstaller: "uninstall", updater: "update",
+          foot: "Offline voice control for Windows.\nNo admin rights, no cloud.",
+          step_options: "options", step_install: "install", step_done: "done", step_confirm: "confirm", step_remove: "remove",
+          welcome_title: "Install <span class='b'>Okay-Garmin</span>",
+          welcome_text: "Say “Okay Garmin”, then tell your PC what to do. Recognition runs entirely on this machine.",
+          folder: "install folder", browse: "change",
+          opt_autostart: "start with Windows", opt_desktop: "desktop shortcut",
+          models_note: "On first start Okay-Garmin downloads about 190 MB of speech models, once. After that recognition needs no internet.",
+          cancel: "cancel", install: "install", close: "close", finish: "finish",
+          un_title: "Remove <span class='b'>Okay-Garmin</span>",
+          un_text: "The program, its shortcuts and autostart entry will be removed.",
+          opt_data: "also delete settings, logs and speech models",
+          un_note: "Leave this unticked to keep your commands in case you install Okay-Garmin again.",
+          uninstall: "uninstall",
+          prog_install: "Installing …", prog_update: "Updating …", prog_uninstall: "Removing …",
+          wait: "waiting for Okay-Garmin to exit", close_app: "closing Okay-Garmin", clean: "cleaning up old files",
+          copy: "copying files", register: "registering with Windows", shortcuts: "shortcuts", files: "deleting files",
+          data: "deleting settings", done: "done",
+          done_install: "Done.", done_install_text: "Okay-Garmin is waiting in the notification area. Say “Okay Garmin” to start.",
+          done_update: "Updated.", done_update_text: "Okay-Garmin is restarting.",
+          done_uninstall: "Removed.", done_uninstall_text: "Okay-Garmin is no longer on this PC.",
+          opt_launch: "launch Okay-Garmin now",
+          failed: "That did not work:", installed: "installed",
+        },
+      };
+      const STAGES = { close: "close_app" };
+      const $ = (id) => document.getElementById(id);
+      let info = { mode: "install", version: "", language: "de" };
+      let lang = "de";
+      let current = "welcome";
+      let meter = null;
+      const api = () => window.pywebview.api;
+      const t = (k) => (T[lang] && T[lang][k]) || T.en[k] || k;
+
+      function stepsFor() {
+        return info.mode === "uninstall"
+          ? [["uninstall", "step_confirm"], ["progress", "step_remove"], ["done", "step_done"]]
+          : info.mode === "update"
+            ? [["progress", "step_install"], ["done", "step_done"]]
+            : [["welcome", "step_options"], ["progress", "step_install"], ["done", "step_done"]];
+      }
+
+      function render() {
+        document.documentElement.lang = lang;
+        document.querySelectorAll("[data-t]").forEach((el) => {
+          const v = t(el.dataset.t);
+          if (el.dataset.t === "foot") el.innerText = v; else el.innerHTML = v;
+        });
+        document.querySelectorAll(".lang").forEach((b) => b.classList.toggle("on", b.dataset.lang === lang));
+        $("barTitle").textContent = "~/" + t(info.mode === "uninstall" ? "uninstaller" : info.mode === "update" ? "updater" : "setup");
+        $("ver").textContent = "v" + info.version + (info.installed_version && info.mode !== "uninstall" ? "  ·  " + t("installed") + " v" + info.installed_version : "");
+        $("progTitle").textContent = t("prog_" + info.mode);
+        const steps = stepsFor();
+        const idx = steps.findIndex((s) => s[0] === current);
+        $("steps").innerHTML = steps.map((s, i) => `<li class="${i < idx ? "ok" : i === idx ? "on" : ""}">${t(s[1])}</li>`).join("");
+      }
+
+      function show(name) {
+        current = name;
+        document.querySelectorAll("section").forEach((s) => s.classList.toggle("on", s.id === "s-" + name));
+        if (name === "progress" && !meter) meter = Mosaic.meter($("meter"), { w: 40, h: 5, cell: 9 });
+        render();
+      }
+
+      function begin(options) {
+        show("progress");
+        api().start({ ...options, language: lang });
+      }
+
+      window.setupEvent = (e) => {
+        if (e.type === "progress") {
+          $("prog").querySelector("i").style.width = Math.round(e.progress * 100) + "%";
+          $("pct").textContent = Math.round(e.progress * 100) + "%";
+          $("stage").textContent = t(STAGES[e.stage] || e.stage);
+          if (meter) meter.set(0.3 + Math.random() * 0.6);
+        } else if (e.type === "done") {
+          if (meter) meter.set(0);
+          $("doneTitle").textContent = t("done_" + info.mode);
+          $("doneText").textContent = t("done_" + info.mode + "_text");
+          $("launchBox").hidden = info.mode !== "install";
+          show("done");
+          if (info.mode === "update") setTimeout(() => api().finish(false), 1500);
+        } else if (e.type === "error") {
+          $("err").hidden = false;
+          $("err").textContent = t("failed") + " " + e.error;
+          $("errClose").hidden = false;
+        }
+      };
+
+      window.addEventListener("pywebviewready", async () => {
+        info = await api().get_info();
+        lang = info.language === "de" ? "de" : "en";
+        $("dir").value = info.dir;
+        $("optAutostart").checked = info.autostart;
+        Mosaic.text($("mark1"), "OKAY", { cell: 5, spread: 700, band: false });
+        Mosaic.text($("mark2"), "GARMIN", { cell: 5, spread: 900, delay: 200, color: "#2f7bff", band: false });
+        Mosaic.noise($("bg"));
+        if (info.mode === "uninstall") show("uninstall");
+        else if (info.mode === "update") begin({ dir: info.dir });
+        else show("welcome");
+      });
+
+      document.querySelectorAll(".lang").forEach((b) => b.addEventListener("click", () => { lang = b.dataset.lang; render(); }));
+      document.querySelectorAll("[data-close]").forEach((b) => b.addEventListener("click", () => api().close()));
+      $("closeBtn").addEventListener("click", () => api().close());
+      $("minBtn").addEventListener("click", () => api().minimize());
+      $("pickBtn").addEventListener("click", async () => { const d = await api().pick_dir(); if (d) $("dir").value = d; });
+      $("installBtn").addEventListener("click", () =>
+        begin({ dir: $("dir").value.trim(), autostart: $("optAutostart").checked, desktop: $("optDesktop").checked }));
+      $("uninstallBtn").addEventListener("click", () => begin({ remove_data: $("optData").checked }));
+      $("finishBtn").addEventListener("click", () => api().finish(info.mode === "install" && $("optLaunch").checked));
+    </script>
+  </body>
+</html>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
 import threading
@@ -10,6 +11,7 @@ from typing import Any
 
 from . import autostart
 from . import config as config_module
+from .actions import warm_app_index
 from .api import Api
 from .engine import VoiceEngine
 from .logging_setup import setup_logging
@@ -31,6 +33,7 @@ log = setup_logging()
 
 STATUS_TOOLTIPS = {
     "listening": "listening",
+    "verifying": "checking the wake word",
     "armed": "waiting for a command",
     "recording": "recording",
     "transcribing": "transcribing",
@@ -62,6 +65,9 @@ class Application:
         if event.get("type") == "state":
             self.tray.set_tooltip(STATUS_TOOLTIPS.get(event.get("state", ""), ""))
             self.tray.refresh()
+        elif event.get("type") == "timer_done":
+            title = "Timer abgelaufen" if config_module.get("ui_language", "de") == "de" else "Timer finished"
+            self._notify(title, event.get("label", ""))
 
         if self.window is None or not self._ui_ready.is_set():
             return
@@ -78,6 +84,10 @@ class Application:
 
     def _on_ui_loaded(self) -> None:
         self._ui_ready.set()
+        if self.show_on_start:
+            self.show_on_start = False
+            # Not from this handler's thread: show() waits on it.
+            threading.Thread(target=self.show_settings, daemon=True).start()
 
     def show_settings(self) -> None:
         if self.window is None:
@@ -85,8 +95,10 @@ class Application:
         try:
             self.window.show()
             self.window.restore()
-            self.window.on_top = True
-            self.window.on_top = False
+            # window.on_top sets TopMost off the GUI thread while holding the GIL and deadlocks.
+            hwnd = ctypes.windll.user32.FindWindowW(None, APP_NAME)
+            if hwnd:
+                ctypes.windll.user32.SetForegroundWindow(hwnd)
         except Exception as exc:
             log.debug("Could not show the settings window: %s", exc)
 
@@ -158,15 +170,17 @@ class Application:
 
         api = Api(self)
         self.window = webview.create_window(
-            f"{APP_NAME} - Settings",
+            APP_NAME,
             str(web_dir() / "index.html"),
             js_api=api,
-            width=1020,
-            height=680,
-            min_size=(840, 560),
-            # Start hidden unless asked for. Never call show() from the UI
-            # thread's own loaded handler -- it waits on that same thread.
-            hidden=not self.show_on_start,
+            width=1120,
+            height=740,
+            min_size=(900, 600),
+            frameless=True,
+            easy_drag=False,
+            background_color="#000000",
+            # Created visible, WebView2 sometimes never finishes injecting the bridge.
+            hidden=True,
         )
 
         def on_closing() -> bool:
@@ -191,6 +205,7 @@ class Application:
 
         self.engine.start()
         self.check_for_updates()
+        threading.Thread(target=warm_app_index, name="app-index", daemon=True).start()
 
         log.info("Ready")
         webview.start(debug=False)
