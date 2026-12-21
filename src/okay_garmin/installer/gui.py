@@ -41,7 +41,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--dir", type=Path)
     parser.add_argument("--lang", choices=("de", "en"))
     parser.add_argument("--relocated", action="store_true")
-    args, _ = parser.parse_known_args(argv)
+    args, rest = parser.parse_known_args(argv)
+    # The 2.x updater starts the new setup with Inno Setup switches.
+    if {"/silent", "/verysilent"} & {a.lower() for a in rest}:
+        args.silent = True
+        args.update = True
     if not core.has_payload():
         args.uninstall = True
     return args
@@ -152,14 +156,15 @@ def _run_silent(args: argparse.Namespace) -> int:
         else:
             if args.wait:
                 core.wait_for_pid(args.wait)
-            target = args.dir or core.installed_dir() or core.default_dir()
+            installed = core.installed_dir()
+            target = args.dir or installed or core.default_dir()
             core.install(
                 core.InstallOptions(
                     target=Path(target),
-                    autostart=True,
+                    autostart=core.autostart_enabled() if installed else True,
                     launch=args.update,
                     language=args.lang or _system_language(),
-                    update=args.update or core.installed_dir() is not None,
+                    update=args.update or installed is not None,
                 ),
                 progress,
             )
