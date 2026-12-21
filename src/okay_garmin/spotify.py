@@ -262,10 +262,35 @@ class SpotifyClient:
             )
 
         if response.status_code == 403:
-            raise SpotifyError("premium-required")
+            raise SpotifyError(self._forbidden_reason(response))
         if response.status_code == 404:
             raise SpotifyError("no-active-device")
         return response
+
+    @staticmethod
+    def _forbidden_reason(response: requests.Response) -> str:
+        # 403 is not only "no Premium": Development Mode apps also return it for
+        # accounts missing from the app's user list, and for missing scopes.
+        try:
+            error = response.json().get("error") or {}
+        except ValueError:
+            error = {}
+        if isinstance(error, str):
+            error = {"message": error}
+        reason = str(error.get("reason") or "").upper()
+        message = str(error.get("message") or response.text[:200])
+        lowered = message.lower()
+        log.warning("Spotify 403: %s %s", reason, message)
+
+        if reason == "PREMIUM_REQUIRED" or "premium" in lowered:
+            return "premium-required"
+        if "not registered" in lowered or "may not be registered" in lowered:
+            return "user-not-registered"
+        if "scope" in lowered:
+            return "missing-scope"
+        if "restriction" in lowered or reason == "UNKNOWN":
+            return "restricted"
+        return f"forbidden: {message}"
 
     # ------------------------------------------------------------------ actions
 
